@@ -1,0 +1,6 @@
+{
+  "name": "Couple Wish",
+  "description": "An app for couples to share, track, and fulfill wishes together.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

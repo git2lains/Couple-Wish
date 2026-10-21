@@ -1,0 +1,42 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
+    ports:
+      - "80:3000"
+    environment:
+      - NODE_ENV=production
+      - DB_HOST=db
+      - DB_USER=${DB_USER:-root}
+      - DB_PASSWORD=${DB_PASSWORD:-iA7rX2iF6wE1oD3qX5bF}
+      - DB_NAME=${DB_NAME:-couplewish}
+      - JWT_SECRET=${JWT_SECRET:-hM0kB5vA9jI2sW2lK5eE}
+      - BACKUP_PASSWORD=${BACKUP_PASSWORD:-fH3pE8uH2nN9oD7aT8zZ}
+      - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
+      - TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: mysql:8.0
+    command: --default-authentication-plugin=mysql_native_password
+    restart: always
+    environment:
+      - MYSQL_ROOT_PASSWORD=${DB_PASSWORD:-iA7rX2iF6wE1oD3qX5bF}
+      - MYSQL_DATABASE=${DB_NAME:-couplewish}
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      timeout: 20s
+      retries: 10
+
+volumes:
+  db_data:
