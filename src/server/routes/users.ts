@@ -161,20 +161,22 @@ router.post('/import', authenticateToken, upload.single('file'), async (req: Aut
     const emailsData = JSON.parse(emailBuf.toString());
     const requiredEmails = emailsData.emails || [];
 
-    // Verify emails exist in db
+    // Verify emails match the current user/partner
     if (requiredEmails.length > 0) {
-      const placeholders = requiredEmails.map(() => '?').join(',');
-      const [existingUsers]: any = await pool.query(`SELECT email FROM users WHERE email IN (${placeholders})`, requiredEmails);
-      const existingEmails = existingUsers.map((u: any) => u.email);
-      const missingEmails = requiredEmails.filter((e: string) => !existingEmails.includes(e));
-      if (missingEmails.length > 0) {
-        return res.status(403).json({ error: `Cannot import. Missing required emails in system: ${missingEmails.join(', ')}` });
+      const [currentUserInfo]: any = await pool.query('SELECT email, partnerId FROM users WHERE id = ?', [userId]);
+      const currentUserEmail = currentUserInfo[0]?.email;
+      const currentPartnerId = currentUserInfo[0]?.partnerId;
+      let currentPartnerEmail = "";
+      if (currentPartnerId) {
+        const [partnerInfo]: any = await pool.query('SELECT email FROM users WHERE id = ?', [currentPartnerId]);
+        currentPartnerEmail = partnerInfo[0]?.email || "";
       }
-
-      const [currentUserRows]: any = await pool.query('SELECT email FROM users WHERE id = ?', [userId]);
-      const currentUserEmail = currentUserRows[0]?.email;
-      if (!requiredEmails.includes(currentUserEmail)) {
-        return res.status(403).json({ error: "Cannot import. This backup belongs to another account." });
+      
+      const allowedEmails = [currentUserEmail, currentPartnerEmail].filter(Boolean);
+      const unauthorizedEmails = requiredEmails.filter((e: string) => !allowedEmails.includes(e));
+      
+      if (unauthorizedEmails.length > 0) {
+        return res.status(403).json({ error: "import_unauthorized" });
       }
     }
 
@@ -217,43 +219,91 @@ router.post('/import', authenticateToken, upload.single('file'), async (req: Aut
     try {
       await connection.beginTransaction();
       
+      // Determine user ID mapping
+      const oldUserIds = new Set<string>();
+      wishes.forEach((w: any) => oldUserIds.add(w.creatorId));
+      logs.forEach((l: any) => oldUserIds.add(l.authorId));
+      secrets.forEach((s: any) => { oldUserIds.add(s.authorId); oldUserIds.add(s.targetId); });
+      
+      const [currentUser]: any = await connection.query('SELECT id, partnerId FROM users WHERE id = ?', [userId]);
+      const currentPartnerId = currentUser[0]?.partnerId;
+      
+      let mappedCreatorCount = 0;
+      // Default id mapper (assumes old ids match new ones if not mapped explicitly)
+      // If we only have 1 old ID and it doesn't match current userId, map it to current user.
+      const oldIdsArray = Array.from(oldUserIds);
+      const idMap: Record<string, string> = {};
+      if (oldIdsArray.length === 1 && oldIdsArray[0] !== userId) {
+        idMap[oldIdsArray[0]] = userId;
+        console.log("Mapped single old ID to current User ID");
+      } else if (oldIdsArray.length === 2 && currentPartnerId) {
+        // If we have 2 old IDs, one goes to userId, one goes to partnerId.
+        // We guess that the one with most wishes is the current user (this is a heuristic).
+        let id1Count = wishes.filter((w: any) => w.creatorId === oldIdsArray[0]).length;
+        let id2Count = wishes.filter((w: any) => w.creatorId === oldIdsArray[1]).length;
+        if (id1Count >= id2Count) {
+          idMap[oldIdsArray[0]] = userId;
+          idMap[oldIdsArray[1]] = currentPartnerId;
+        } else {
+          idMap[oldIdsArray[0]] = currentPartnerId;
+          idMap[oldIdsArray[1]] = userId;
+        }
+        console.log("Mapped two old IDs to userId and partnerId");
+      }
+
+      const mapId = (id: string) => idMap[id] || id;
+
+      console.log(`Starting DB inserts. Wishes: ${wishes.length}, Logs: ${logs.length}, Secrets: ${secrets.length}`);
+
+      let wCount = 0;
       for (const w of wishes) {
+        const creatorId = mapId(w.creatorId);
         await connection.query(`
           INSERT INTO wishes (id, creatorId, title, description, category, priority, tags, estimatedTime, estimatedCost, status, createdAt, actualTime, actualCost)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE 
-            title=VALUES(title), description=VALUES(description), category=VALUES(category), priority=VALUES(priority), tags=VALUES(tags), estimatedTime=VALUES(estimatedTime), estimatedCost=VALUES(estimatedCost), status=VALUES(status), actualTime=VALUES(actualTime), actualCost=VALUES(actualCost)
-        `, [w.id, w.creatorId, w.title, w.description, w.category, w.priority, w.tags, w.estimatedTime, w.estimatedCost, w.status, new Date(w.createdAt), w.actualTime, w.actualCost]);
+          ON CONFLICT(id) DO UPDATE SET 
+            title=excluded.title, description=excluded.description, category=excluded.category, priority=excluded.priority, tags=excluded.tags, estimatedTime=excluded.estimatedTime, estimatedCost=excluded.estimatedCost, status=excluded.status, actualTime=excluded.actualTime, actualCost=excluded.actualCost, creatorId=excluded.creatorId
+        `, [w.id, creatorId, w.title, w.description, w.category, w.priority, w.tags, w.estimatedTime, w.estimatedCost, w.status, w.createdAt || new Date().toISOString(), w.actualTime, w.actualCost]);
+        wCount++;
       }
       
+      let lCount = 0;
       for (const l of logs) {
+        const authorId = mapId(l.authorId);
         await connection.query(`
           INSERT INTO fulfillment_logs (id, wishId, authorId, type, content, isPublic, showInMemories, createdAt)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE
-            content=VALUES(content), isPublic=VALUES(isPublic), showInMemories=VALUES(showInMemories)
-        `, [l.id, l.wishId, l.authorId, l.type, l.content, l.isPublic, l.showInMemories, new Date(l.createdAt)]);
+          ON CONFLICT(id) DO UPDATE SET
+            content=excluded.content, isPublic=excluded.isPublic, showInMemories=excluded.showInMemories, authorId=excluded.authorId
+        `, [l.id, l.wishId, authorId, l.type, l.content, l.isPublic, l.showInMemories, l.createdAt || new Date().toISOString()]);
+        lCount++;
       }
 
+      let sCount = 0;
       for (const s of secrets) {
+        const authorId = mapId(s.authorId);
+        const targetId = mapId(s.targetId);
         await connection.query(`
           INSERT INTO secrets (id, authorId, targetId, type, content, requirementTime, createdAt)
           VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON DUPLICATE KEY UPDATE
-            content=VALUES(content), requirementTime=VALUES(requirementTime)
-        `, [s.id, s.authorId, s.targetId, s.type, s.content, s.requirementTime, new Date(s.createdAt)]);
+          ON CONFLICT(id) DO UPDATE SET
+            content=excluded.content, requirementTime=excluded.requirementTime, authorId=excluded.authorId, targetId=excluded.targetId
+        `, [s.id, authorId, targetId, s.type, s.content, s.requirementTime, s.createdAt || new Date().toISOString()]);
+        sCount++;
       }
       
       await connection.commit();
+      console.log(`Import successful: ${wCount} wishes, ${lCount} logs, ${sCount} secrets.`);
       res.json({ success: true, message: "Import successful" });
     } catch (dbError: any) {
+      console.error("Import DB Error:", dbError);
       await connection.rollback();
       throw dbError;
     } finally {
       connection.release();
     }
   } catch (error: any) {
-    if (error.message && (error.message.includes('password') || error.message.includes('signature'))) {
+    if (error.message && error.message.includes('password') || error.message.includes('signature')) {
       return res.status(403).json({ error: "Invalid backup file or password" });
     }
     res.status(500).json({ error: error.message });

@@ -1,43 +1,37 @@
 import React, { createContext, useContext, useState, ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { AlertCircle, Info, Copy, Check } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
+import { AlertCircle, Info } from 'lucide-react';
 
 type DialogType = 'alert' | 'confirm';
 
 interface DialogOptions {
   type: DialogType;
   title?: string;
-  message: string;
+  message: string | ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
-  copyText?: string;
   onConfirm?: () => void;
   onCancel?: () => void;
 }
 
 interface DialogContextType {
-  showAlert: (message: string, title?: string, copyText?: string) => Promise<void>;
-  showConfirm: (message: string, title?: string, confirmLabel?: string, cancelLabel?: string) => Promise<boolean>;
+  showAlert: (message: string | ReactNode, title?: string) => Promise<void>;
+  showConfirm: (message: string | ReactNode, title?: string, confirmLabel?: string, cancelLabel?: string) => Promise<boolean>;
 }
 
 const DialogContext = createContext<DialogContextType | undefined>(undefined);
 
 export function DialogProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<DialogOptions | null>(null);
-  const [copied, setCopied] = useState(false);
-  const { t } = useTranslation();
 
-  const showAlert = (message: string, title?: string, copyText?: string) => {
+  const showAlert = (message: string | ReactNode, title = "Notice") => {
     return new Promise<void>((resolve) => {
       setDialog({
         type: 'alert',
-        title: title || t("notice") || "Notice",
+        title,
         message,
-        confirmLabel: t("agree") || "OK",
-        copyText,
+        confirmLabel: "OK",
         onConfirm: () => {
-          setCopied(false);
           setDialog(null);
           resolve();
         }
@@ -45,22 +39,19 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const showConfirm = (message: string, title?: string, confirmLabel?: string, cancelLabel?: string) => {
+  const showConfirm = (message: string | ReactNode, title = "Confirm", confirmLabel = "Yes", cancelLabel = "Cancel") => {
     return new Promise<boolean>((resolve) => {
       setDialog({
         type: 'confirm',
-        title: title || t("notice") || "Confirm",
+        title,
         message,
-        confirmLabel: confirmLabel || t("agree") || "Yes",
-        cancelLabel: cancelLabel || t("cancel") || "Cancel",
-
+        confirmLabel,
+        cancelLabel,
         onConfirm: () => {
-          setCopied(false);
           setDialog(null);
           resolve(true);
         },
         onCancel: () => {
-          setCopied(false);
           setDialog(null);
           resolve(false);
         }
@@ -88,42 +79,12 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                   <h3 className="text-lg font-bold text-brown-900 leading-tight">
                     {dialog.title}
                   </h3>
-                  <p className="mt-2 text-sm text-sand-700 leading-relaxed whitespace-pre-wrap">
+                  <div className="mt-2 text-sm text-sand-700 leading-relaxed whitespace-pre-wrap w-full">
                     {dialog.message}
-                  </p>
+                  </div>
                 </div>
               </div>
               <div className="mt-6 flex justify-end gap-3 hover:opacity-100">
-                {dialog.copyText && (
-                  <button
-                    onClick={() => {
-                      const text = dialog.copyText!;
-                      if (navigator.clipboard && window.isSecureContext) {
-                        navigator.clipboard.writeText(text);
-                      } else {
-                        const textArea = document.createElement("textarea");
-                        textArea.value = text;
-                        textArea.style.position = "absolute";
-                        textArea.style.left = "-999999px";
-                        document.body.prepend(textArea);
-                        textArea.select();
-                        try {
-                          document.execCommand('copy');
-                        } catch (error) {
-                          console.error('Fallback copy failed', error);
-                        } finally {
-                          textArea.remove();
-                        }
-                      }
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
-                    }}
-                    className="mr-auto px-5 py-2.5 rounded-xl font-medium text-sm text-brown-700 bg-sand-100 hover:bg-sand-200 transition-colors flex items-center gap-2"
-                  >
-                    {copied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4" />}
-                    {copied ? (t("copied") || "Copied!") : (t("copy") || "Copy")}
-                  </button>
-                )}
                 {dialog.type === 'confirm' && (
                   <button
                     onClick={dialog.onCancel}

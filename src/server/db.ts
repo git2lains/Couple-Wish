@@ -1,133 +1,233 @@
-import mysql from 'mysql2/promise';
+import initSqlJs from 'sql.js';
+import path from 'path';
+import fs from 'fs';
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'ourwish_db',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0
-});
+let db: any = null;
+const DB_PATH = path.join(process.cwd(), process.env.DB_NAME || 'database.sqlite');
+
+function saveDb() {
+    if (!db) return;
+    const data = db.export();
+    fs.writeFileSync(DB_PATH, Buffer.from(data));
+}
+
+function executeQuery(sql: string, params: any[]) {
+    if (!db) throw new Error("Database not initialized");
+
+    const boundParams = params.map(p => {
+        if (p instanceof Date) return p.toISOString();
+        if (typeof p === 'boolean') return p ? 1 : 0;
+        if (p !== null && typeof p === 'object') return JSON.stringify(p);
+        return p;
+    });
+
+    try {
+        if (sql.trim().toUpperCase().startsWith('SELECT')) {
+            const stmt = db.prepare(sql);
+            stmt.bind(boundParams);
+            const rows = [];
+            while(stmt.step()) {
+              rows.push(stmt.getAsObject());
+            }
+            stmt.free();
+            return [rows]; // mimicking mysql2 [rows, fields]
+        } else {
+            db.run(sql, boundParams);
+            
+            // Get last insert id
+            let insertId = null;
+            try {
+                const res = db.exec("SELECT last_insert_rowid() as id");
+                if (res.length > 0 && res[0].values.length > 0) {
+                    insertId = res[0].values[0][0];
+                }
+            } catch(e) {}
+
+            saveDb(); // Save memory db to disk
+            return [{
+                affectedRows: 1, 
+                insertId: insertId
+            }];
+        }
+    } catch (e: any) {
+        console.error("SQL Error:", e.message);
+        console.error("Query:", sql, boundParams);
+        throw e;
+    }
+}
+
+const pool = {
+  query: async (sql: string, params: any[] = []) => {
+    return executeQuery(sql, params);
+  },
+  getConnection: async () => {
+    let inTransaction = false;
+    return {
+      query: async (sql: string, params: any[] = []) => {
+        const boundParams = params.map(p => {
+          if (p instanceof Date) return p.toISOString();
+          if (typeof p === 'boolean') return p ? 1 : 0;
+          if (p !== null && typeof p === 'object') return JSON.stringify(p);
+          return p;
+        });
+        
+        if (sql.trim().toUpperCase().startsWith('SELECT')) {
+            const stmt = db.prepare(sql);
+            stmt.bind(boundParams);
+            const rows = [];
+            while(stmt.step()) {
+              rows.push(stmt.getAsObject());
+            }
+            stmt.free();
+            return [rows];
+        } else {
+            db.run(sql, boundParams);
+            
+            let insertId = null;
+            try {
+                const res = db.exec("SELECT last_insert_rowid() as id");
+                if (res.length > 0 && res[0].values.length > 0) {
+                    insertId = res[0].values[0][0];
+                }
+            } catch(e) {}
+
+            if (!inTransaction) saveDb();
+            
+            return [{
+                affectedRows: 1, 
+                insertId: insertId
+            }];
+        }
+      },
+      beginTransaction: async () => { 
+        inTransaction = true; 
+        try { db.run('BEGIN'); } catch(e) {}
+      },
+      commit: async () => { 
+        try {
+          db.run('COMMIT'); 
+        } catch (e: any) {
+          // Ignore
+        }
+        inTransaction = false;
+        saveDb(); 
+      },
+      rollback: async () => { 
+        try {
+          db.run('ROLLBACK');
+        } catch(e: any) {
+          // Ignore
+        }
+        inTransaction = false;
+      },
+      release: () => {} // No-op
+    };
+  }
+};
 
 export async function initDb() {
-  const initConnection = await mysql.createConnection({
-    host: process.env.DB_HOST || 'localhost',
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || ''
-  });
-
-  const dbName = process.env.DB_NAME || 'ourwish_db';
-  await initConnection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\``);
-  await initConnection.end();
-
-  const connection = await pool.getConnection();
-
   try {
-    // Creating tables
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS users (
-        id VARCHAR(255) PRIMARY KEY,
-        email VARCHAR(255) UNIQUE NOT NULL,
-        password VARCHAR(255) NOT NULL,
-        nickname VARCHAR(255),
-        partnerId VARCHAR(255),
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE SET NULL
-      )
-    `);
-
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS wishes (
-        id VARCHAR(255) PRIMARY KEY,
-        creatorId VARCHAR(255) NOT NULL,
-        title VARCHAR(255) NOT NULL,
-        description TEXT,
-        category VARCHAR(255),
-        priority VARCHAR(255),
-        tags JSON,
-        estimatedTime INT DEFAULT 0,
-        estimatedCost INT DEFAULT 0,
-        status ENUM('pending', 'in_progress', 'fulfilled') DEFAULT 'pending',
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (creatorId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
-
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS fulfillment_logs (
-        id VARCHAR(255) PRIMARY KEY,
-        wishId VARCHAR(255) NOT NULL,
-        authorId VARCHAR(255) NOT NULL,
-        type ENUM('text', 'image', 'video') NOT NULL,
-        content TEXT NOT NULL,
-        isPublic BOOLEAN DEFAULT FALSE,
-        showInMemories BOOLEAN DEFAULT TRUE,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (wishId) REFERENCES wishes(id) ON DELETE CASCADE,
-        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
-
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS secrets (
-        id VARCHAR(255) PRIMARY KEY,
-        authorId VARCHAR(255) NOT NULL,
-        targetId VARCHAR(255) NOT NULL,
-        type ENUM('text', 'image', 'video') NOT NULL,
-        content TEXT NOT NULL,
-        requirementTime INT NOT NULL DEFAULT 0,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (targetId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
-
-    await connection.query(`
-      CREATE TABLE IF NOT EXISTS password_reset_requests (
-        id VARCHAR(255) PRIMARY KEY,
-        userId VARCHAR(255) NOT NULL,
-        partnerId VARCHAR(255) NOT NULL,
-        code VARCHAR(255),
-        status ENUM('pending', 'approved', 'used') DEFAULT 'pending',
-        expiresAt TIMESTAMP NULL,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
-
-    // Add columns if they don't exist
-    try {
-      await connection.query(`ALTER TABLE users ADD COLUMN recoveryKey VARCHAR(255) DEFAULT NULL`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE fulfillment_logs ADD COLUMN isPublic BOOLEAN DEFAULT FALSE`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE fulfillment_logs ADD COLUMN showInMemories BOOLEAN DEFAULT TRUE`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE wishes ADD COLUMN actualTime INT DEFAULT NULL`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE wishes ADD COLUMN actualCost DECIMAL(10, 2) DEFAULT NULL`);
-    } catch (e) {}
-
-    try {
-      await connection.query(`ALTER TABLE wishes MODIFY COLUMN actualTime INT DEFAULT NULL`);
-      await connection.query(`ALTER TABLE wishes MODIFY COLUMN actualCost DECIMAL(10, 2) DEFAULT NULL`);
-      await connection.query(`UPDATE wishes SET actualTime = NULL WHERE actualTime = 0 AND status != 'fulfilled'`);
-      await connection.query(`UPDATE wishes SET actualCost = NULL WHERE actualCost = 0.00 AND status != 'fulfilled'`);
-    } catch(e) {
-      console.error("Migration error:", e)
+    // Find sql-wasm.wasm
+    let wasmPath;
+    if (typeof __dirname !== 'undefined' && __dirname.includes('snapshot')) {
+        wasmPath = path.join(path.dirname(process.execPath), 'sql-wasm.wasm');
+    } else {
+        wasmPath = path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
     }
 
-    console.log('Database and tables initialized successfully.');
-  } finally {
-    connection.release();
+    let wasmBinary;
+    try {
+        wasmBinary = fs.readFileSync(wasmPath);
+    } catch (e) {
+        console.error("Failed to read sql-wasm.wasm from", wasmPath);
+        throw e;
+    }
+
+    const SQL = await initSqlJs({ Math, wasmBinary });
+
+    if (fs.existsSync(DB_PATH)) {
+        const filebuffer = fs.readFileSync(DB_PATH);
+        db = new SQL.Database(filebuffer);
+    } else {
+        db = new SQL.Database();
+    }
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        password TEXT NOT NULL,
+        nickname TEXT,
+        partnerId TEXT,
+        recoveryKey TEXT DEFAULT NULL,
+        createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE SET NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS wishes (
+        id TEXT PRIMARY KEY,
+        creatorId TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT,
+        category TEXT,
+        priority TEXT,
+        tags TEXT,
+        estimatedTime INTEGER DEFAULT 0,
+        estimatedCost REAL DEFAULT 0,
+        status TEXT DEFAULT 'pending',
+        createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        actualTime INTEGER DEFAULT NULL,
+        actualCost REAL DEFAULT NULL,
+        FOREIGN KEY (creatorId) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS fulfillment_logs (
+        id TEXT PRIMARY KEY,
+        wishId TEXT NOT NULL,
+        authorId TEXT NOT NULL,
+        type TEXT NOT NULL,
+        content TEXT NOT NULL,
+        isPublic INTEGER DEFAULT 0,
+        showInMemories INTEGER DEFAULT 1,
+        createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (wishId) REFERENCES wishes(id) ON DELETE CASCADE,
+        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS secrets (
+        id TEXT PRIMARY KEY,
+        authorId TEXT NOT NULL,
+        targetId TEXT NOT NULL,
+        type TEXT NOT NULL,
+        content TEXT NOT NULL,
+        requirementTime INTEGER NOT NULL DEFAULT 0,
+        createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (targetId) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS password_reset_requests (
+        id TEXT PRIMARY KEY,
+        userId TEXT NOT NULL,
+        partnerId TEXT NOT NULL,
+        code TEXT,
+        status TEXT DEFAULT 'pending',
+        expiresAt DATETIME NULL,
+        createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+
+    try {
+      db.exec(`ALTER TABLE users ADD COLUMN recoveryKey TEXT DEFAULT NULL`);
+    } catch (e) {}
+
+    console.log('SQLite database initialized successfully.');
+  } catch (error) {
+    console.error('Failed to initialize database:', error);
   }
 }
 

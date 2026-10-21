@@ -1,13 +1,114 @@
 import { Outlet, NavLink, useNavigate } from "react-router-dom";
-import { Heart, Home, BarChart2, LogOut, Globe, Image as ImageIcon } from "lucide-react";
+import { Heart, Home, BarChart2, LogOut, Globe, Image as ImageIcon, Download } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
-import { GlobalPopups } from "./GlobalPopups";
+import { useEffect } from "react";
+import { useDialog } from "../context/DialogContext";
 
 export function MainLayout() {
   const navigate = useNavigate();
-  const { logout } = useAuth();
+  const { token, logout } = useAuth();
   const { t, i18n } = useTranslation();
+  const { showAlert, showConfirm } = useDialog();
+
+  const handleDownloadKey = (key: string) => {
+    const element = document.createElement("a");
+    const file = new Blob([key], { type: 'text/plain' });
+    element.href = URL.createObjectURL(file);
+    element.download = "CoupleWish_Recovery_Key.txt";
+    document.body.appendChild(element);
+    element.click();
+    document.body.removeChild(element);
+  };
+
+  useEffect(() => {
+    if (!token) return;
+    const checkRecoveryKey = async () => {
+      try {
+        const res = await fetch('/api/auth/recovery-key/check', {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        
+        if (!data.hasKey) {
+          const genRes = await fetch('/api/auth/recovery-key/generate', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          const genData = await genRes.json();
+          if (genData.key) {
+            const keyMsg = (
+              <div className="flex flex-col gap-4 mt-2">
+                <div>{t("new_recovery_key_is") || "Your new recovery key is:"}</div>
+                <div className="bg-sand-100 p-3 rounded-xl font-mono text-center tracking-wider text-brown-900 select-all border border-sand-200">
+                  {genData.key}
+                </div>
+                <div>{t("please_save_securely") || "Please save it securely."}</div>
+                <button 
+                  onClick={() => handleDownloadKey(genData.key)}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-tan-500 hover:bg-tan-600 text-white rounded-xl transition-colors font-medium text-sm mt-1 shadow-sm w-full"
+                >
+                  <Download className="w-4 h-4" />
+                  {t("download_key") || "Download Key (.txt)"}
+                </button>
+              </div>
+            );
+            await showAlert(keyMsg, t("new_recovery_key_title") || "New Recovery Key");
+          }
+        }
+      } catch (e) {
+        console.error("Failed to check recovery key", e);
+      }
+    };
+
+    const checkPendingRequests = async () => {
+      try {
+        const res = await fetch('/api/auth/forgot-password/pending', {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const requests = await res.json();
+        
+        if (requests && requests.length > 0) {
+          const req = requests[0];
+          const confirm = await showConfirm(
+            t("partner_assist_popup_subtext") || "Help reset your partner's password?",
+            t("partner_assist_popup_title") || "Partner Assist",
+            t("agree") || "Agree",
+            t("cancel") || "Cancel"
+          );
+          
+          if (confirm) {
+            const approveRes = await fetch('/api/auth/forgot-password/approve', {
+              method: 'POST',
+              headers: { 
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}` 
+              },
+              body: JSON.stringify({ requestId: req.id })
+            });
+            const approveData = await approveRes.json();
+            if (approveRes.ok && approveData.code) {
+              const codeMsg = `${t("copy_code") || "Copy code"}:\n\n${approveData.code}`;
+              await showAlert(codeMsg, t("success") || "Success");
+            } else {
+              await showAlert(approveData.error || "Failed to approve", t("error") || "Error");
+            }
+          }
+        }
+      } catch (e) {
+        console.error("Failed to check pending requests", e);
+      }
+    };
+
+    const init = async () => {
+      await checkRecoveryKey();
+      await checkPendingRequests();
+    };
+
+    init();
+  }, [token, t, showAlert, showConfirm]);
 
   const handleLogout = async () => {
     logout();
@@ -22,7 +123,6 @@ export function MainLayout() {
 
   return (
     <div className="flex flex-col min-h-screen bg-sand-50 text-brown-900 font-sans">
-      <GlobalPopups />
       <header className="bg-white border-b border-sand-200 sticky top-0 z-10">
         <div className="max-w-4xl mx-auto px-4 sm:px-8 h-20 flex items-center justify-between">
           <div className="flex items-center gap-3">

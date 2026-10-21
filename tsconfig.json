@@ -21,13 +21,6 @@
       ]
     },
     "allowImportingTsExtensions": true,
-    "noEmit": true,
-    "types": ["node"] 
-  },
-  "include": [
-    "src/**/*.ts",
-    "src/**/*.tsx",
-    "server.ts",
-    "vite.config.ts"
-  ]
+    "noEmit": true
+  }
 }

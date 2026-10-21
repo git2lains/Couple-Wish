@@ -1,7 +1,7 @@
 import express from 'express';
 import pool from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
-import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 
 const router = express.Router();
 
@@ -45,7 +45,7 @@ router.post('/', authenticateToken, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Partner not linked' });
     }
 
-    const id = uuidv4();
+    const id = crypto.randomUUID();
     await pool.query(
       `INSERT INTO secrets (id, authorId, targetId, type, content, requirementTime)
        VALUES (?, ?, ?, ?, ?, ?)`,

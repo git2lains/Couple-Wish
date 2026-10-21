@@ -1,12 +1,18 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 import pool from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecret_jwt_key_here';
+
+router.get('/config', (req, res) => {
+  res.json({
+    turnstileSiteKey: process.env.VITE_TURNSTILE_SITE_KEY || ''
+  });
+});
 
 async function verifyTurnstileToken(token?: string) {
   const secretKey = process.env.TURNSTILE_SECRET_KEY;
@@ -34,14 +40,14 @@ router.post('/register', async (req, res) => {
   try {
     const isTokenValid = await verifyTurnstileToken(turnstileToken);
     if (!isTokenValid) {
-      return res.status(400).json({ error: 'CAPTCHA verification failed' });
+      return res.status(400).json({ error: 'captcha_failed' });
     }
 
     const [existing]: any = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
     if (existing.length > 0) return res.status(400).json({ error: 'Email already exists' });
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const id = uuidv4();
+    const id = crypto.randomUUID();
 
     await pool.query(
       'INSERT INTO users (id, email, password, nickname) VALUES (?, ?, ?, ?)',
@@ -60,7 +66,7 @@ router.post('/login', async (req, res) => {
   try {
     const isTokenValid = await verifyTurnstileToken(turnstileToken);
     if (!isTokenValid) {
-      return res.status(400).json({ error: 'CAPTCHA verification failed' });
+      return res.status(400).json({ error: 'captcha_failed' });
     }
 
     const [users]: any = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
@@ -123,7 +129,7 @@ router.post('/forgot-password/request', async (req, res) => {
   const { email, turnstileToken } = req.body;
   try {
     const isTokenValid = await verifyTurnstileToken(turnstileToken);
-    if (!isTokenValid) return res.status(400).json({ error: 'CAPTCHA verification failed' });
+    if (!isTokenValid) return res.status(400).json({ error: 'captcha_failed' });
     
     const [users]: any = await pool.query('SELECT id, partnerId FROM users WHERE email = ?', [email]);
     if (users.length === 0) return res.status(404).json({ error: 'User not found' });
@@ -131,7 +137,7 @@ router.post('/forgot-password/request', async (req, res) => {
     const user = users[0];
     if (!user.partnerId) return res.status(400).json({ error: 'No partner associated with this account' });
     
-    const reqId = uuidv4();
+    const reqId = crypto.randomUUID();
     await pool.query(
       'INSERT INTO password_reset_requests (id, userId, partnerId) VALUES (?, ?, ?)',
       [reqId, user.id, user.partnerId]

@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
+import { useAuth } from "../context/AuthContext";
 
 export default function ForgotPassword() {
   const { t } = useTranslation();
@@ -21,7 +22,7 @@ export default function ForgotPassword() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+  const { turnstileSiteKey: siteKey } = useAuth();
 
   const handlePartnerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,10 +39,10 @@ export default function ForgotPassword() {
         setStep(2);
         setSuccess(t("request_sent"));
       } else {
-        setError(data.error || t("error"));
+        setError(data.error ? t(data.error) : t("error"));
       }
     } catch (err: any) {
-      setError(err.message || t("error"));
+      setError(err.message ? t(err.message) : t("error"));
     }
   };
 
@@ -61,10 +62,10 @@ export default function ForgotPassword() {
       if (res.ok) {
         navigate('/login', { replace: true });
       } else {
-        setError(data.error || t("error"));
+        setError(data.error ? t(data.error) : t("error"));
       }
     } catch (err: any) {
-      setError(err.message || t("error"));
+      setError(err.message ? t(err.message) : t("error"));
     }
   };
 
@@ -84,10 +85,10 @@ export default function ForgotPassword() {
       if (res.ok) {
         navigate('/login', { replace: true });
       } else {
-        setError(data.error || t("error"));
+        setError(data.error ? t(data.error) : t("error"));
       }
     } catch (err: any) {
-      setError(err.message || t("error"));
+      setError(err.message ? t(err.message) : t("error"));
     }
   };
 

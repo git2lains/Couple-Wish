@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { Link, useNavigate, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
@@ -12,10 +12,8 @@ export default function Register() {
   const [error, setError] = useState("");
   const [turnstileToken, setTurnstileToken] = useState<string | undefined>();
   const navigate = useNavigate();
-  const { appUser, login } = useAuth();
+  const { appUser, login, turnstileSiteKey: siteKey } = useAuth();
   const { t } = useTranslation();
-
-  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -35,10 +33,10 @@ export default function Register() {
         login(data.token, data.user);
         navigate("/setup");
       } else {
-        setError(data.error || t("failed_register"));
+        setError(data.error ? t(data.error) : t("failed_register"));
       }
     } catch (err: any) {
-      setError(err.message || t("failed_register"));
+      setError(err.message ? t(err.message) : t("failed_register"));
     }
   };
 

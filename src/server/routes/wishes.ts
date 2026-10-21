@@ -1,5 +1,5 @@
 import express from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 import pool from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
 
@@ -79,7 +79,7 @@ router.get('/timeline/memories', authenticateToken, async (req: AuthRequest, res
 router.post('/', authenticateToken, async (req: AuthRequest, res) => {
   const userId = req.user.uid;
   const { title, description, category, priority, tags, estimatedTime, estimatedCost } = req.body;
-  const id = uuidv4();
+  const id = crypto.randomUUID();
 
   try {
     await pool.query(
@@ -189,7 +189,7 @@ router.get('/:id/logs', authenticateToken, async (req: AuthRequest, res) => {
 router.post('/:id/logs', authenticateToken, async (req: AuthRequest, res) => {
   const { type, content } = req.body; // In a real app we'd handle file upload to disk/S3 here
   const authorId = req.user.uid;
-  const id = uuidv4();
+  const id = crypto.randomUUID();
 
   try {
     await pool.query(

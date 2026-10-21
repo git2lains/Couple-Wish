@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import React, { useState, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useDialog } from "../context/DialogContext";
 import { useTranslation } from "react-i18next";
@@ -94,7 +94,7 @@ export default function Settings() {
       }
       await showAlert(t("import_success") || "Import successful!");
     } catch (e: any) {
-      await showAlert(e.message || "Import failed.", "Error");
+      await showAlert(e.message ? t(e.message) : (t("import_failed") || "Import failed."), t("error") || "Error");
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -116,12 +116,33 @@ export default function Settings() {
       });
       const data = await res.json();
       if (data.key) {
-        // Since GlobalPopups is in MainLayout, we can just trigger it by forcing a check or just showing the key here.
-        // Wait, if we generate it here, we should probably alert the user here because GlobalPopups only triggers when `hasKey === false`.
-        // We'll use showAlert to display the new key. Or even better, just reload the page and let GlobalPopups handle it if we set it to NULL first?
-        // No, we have the new key here, we can just show it.
-        const keyMsg = `${t("new_recovery_key_is") || "Your new recovery key is:"}\n\n${data.key}\n\n${t("please_save_securely") || "Please save it securely."}`;
-        await showAlert(keyMsg, t("new_recovery_key_title") || "New Recovery Key", data.key);
+        const handleDownloadKey = (key: string) => {
+          const element = document.createElement("a");
+          const file = new Blob([key], { type: 'text/plain' });
+          element.href = URL.createObjectURL(file);
+          element.download = "CoupleWish_Recovery_Key.txt";
+          document.body.appendChild(element);
+          element.click();
+          document.body.removeChild(element);
+        };
+
+        const keyMsg = (
+          <div className="flex flex-col gap-4 mt-2">
+            <div>{t("new_recovery_key_is") || "Your new recovery key is:"}</div>
+            <div className="bg-sand-100 p-3 rounded-xl font-mono text-center tracking-wider text-brown-900 select-all border border-sand-200">
+              {data.key}
+            </div>
+            <div>{t("please_save_securely") || "Please save it securely."}</div>
+            <button 
+              onClick={() => handleDownloadKey(data.key)}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 bg-tan-500 hover:bg-tan-600 text-white rounded-xl transition-colors font-medium text-sm mt-1 shadow-sm w-full"
+            >
+              <Download className="w-4 h-4" />
+              {t("download_key") || "Download Key (.txt)"}
+            </button>
+          </div>
+        );
+        await showAlert(keyMsg, t("new_recovery_key_title") || "New Recovery Key");
       }
     } catch (e: any) {
       await showAlert("Failed to generate recovery key.", "Error");
@@ -202,56 +223,54 @@ export default function Settings() {
           <div className="bg-white p-6 rounded-3xl border border-sand-200 shadow-sm space-y-4 h-fit">
             <div className="flex items-center gap-2 mb-2 text-brown-800">
               <Download className="w-5 h-5" />
-              <h2 className="text-lg font-bold font-serif">{t("data_management") || "Data Management"}</h2>
-            </div>
-            
-            <p className="text-sm text-sand-700 leading-relaxed mb-4">
-              {t("data_desc") || "Export all your wishes, memories, and photos/videos to a backup file. You can restore them later using the import tool."}
-            </p>
-
-            <div className="space-y-3">
-              <button
-                type="button"
-                onClick={handleExport}
-                disabled={exporting}
-                className="w-full py-3 bg-tan-500 hover:bg-tan-600 disabled:opacity-50 text-white rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
-              >
-                <Download className="w-4 h-4" />
-                {exporting ? (t("exporting") || "Exporting...") : (t("export_data") || "Export Data")}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                disabled={importing}
-                className="w-full py-3 bg-sand-100 hover:bg-sand-200 disabled:opacity-50 text-brown-800 border border-sand-200 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
-              >
-                <Upload className="w-4 h-4" />
-                {importing ? (t("importing") || "Importing...") : (t("import_data") || "Import Data")}
-              </button>
-              <input type="file" accept=".zip" className="hidden" ref={fileRef} onChange={handleImport} />
-            </div>
+            <h2 className="text-lg font-bold font-serif">{t("data_management") || "Data Management"}</h2>
           </div>
+          
+          <p className="text-sm text-sand-700 leading-relaxed mb-4">
+            {t("data_desc") || "Export all your wishes, memories, and photos/videos to a backup file. You can restore them later using the import tool."}
+          </p>
 
-          <div className="bg-white p-6 rounded-3xl border border-sand-200 shadow-sm space-y-4 h-fit">
-            <div className="flex items-center gap-2 mb-2 text-brown-800">
-              <Key className="w-5 h-5" />
-              <h2 className="text-lg font-bold font-serif">{t("recovery_key") || "Recovery Key"}</h2>
-            </div>
-            
-            <p className="text-sm text-sand-700 leading-relaxed mb-4">
-              {t("new_recovery_key_desc") || "Save this key to recover your account if both you and your partner forget your passwords."}
-            </p>
-
+          <div className="space-y-3">
             <button
-              type="button"
-              onClick={handleResetRecoveryKey}
-              className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
+              onClick={handleExport}
+              disabled={exporting}
+              className="w-full py-3 bg-tan-500 hover:bg-tan-600 disabled:opacity-50 text-white rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
             >
-              <Key className="w-4 h-4" />
-              {t("reset_recovery_key") || "Reset Recovery Key"}
+              <Download className="w-4 h-4" />
+              {exporting ? (t("exporting") || "Exporting...") : (t("export_data") || "Export Data")}
             </button>
+            <button
+              onClick={() => fileRef.current?.click()}
+              disabled={importing}
+              className="w-full py-3 bg-sand-100 hover:bg-sand-200 disabled:opacity-50 text-brown-800 border border-sand-200 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
+            >
+              <Upload className="w-4 h-4" />
+              {importing ? (t("importing") || "Importing...") : (t("import_data") || "Import Data")}
+            </button>
+            <input type="file" accept=".zip" className="hidden" ref={fileRef} onChange={handleImport} />
           </div>
         </div>
+
+        <div className="bg-white p-6 rounded-3xl border border-sand-200 shadow-sm space-y-4 h-fit">
+          <div className="flex items-center gap-2 mb-2 text-brown-800">
+            <Key className="w-5 h-5" />
+            <h2 className="text-lg font-bold font-serif">{t("recovery_key") || "Recovery Key"}</h2>
+          </div>
+          
+          <p className="text-sm text-sand-700 leading-relaxed mb-4">
+            {t("new_recovery_key_desc") || "Save this key to recover your account if both you and your partner forget your passwords."}
+          </p>
+
+          <button
+            type="button"
+            onClick={handleResetRecoveryKey}
+            className="w-full py-3 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 text-sm"
+          >
+            <Key className="w-4 h-4" />
+            {t("reset_recovery_key") || "Reset Recovery Key"}
+          </button>
+        </div>
+      </div>
       </div>
     </div>
   );

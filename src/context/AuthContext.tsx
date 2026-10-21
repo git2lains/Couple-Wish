@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 
 interface AppUser {
   uid: string;
@@ -14,6 +14,7 @@ interface AuthContextType {
   login: (token: string, user: AppUser) => void;
   logout: () => void;
   refreshUser: () => Promise<void>;
+  turnstileSiteKey: string;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -23,12 +24,14 @@ const AuthContext = createContext<AuthContextType>({
   login: () => {},
   logout: () => {},
   refreshUser: async () => {},
+  turnstileSiteKey: "",
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [appUser, setAppUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>("");
 
   const fetchUser = async (currentToken: string) => {
     try {
@@ -49,6 +52,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   useEffect(() => {
+    fetch('/api/auth/config')
+      .then(res => res.json())
+      .then(data => setTurnstileSiteKey(data.turnstileSiteKey || ''))
+      .catch(() => setTurnstileSiteKey(''));
+
     if (token) {
       fetchUser(token);
     } else {
@@ -76,7 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ token, appUser, loading, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ token, appUser, loading, login, logout, refreshUser, turnstileSiteKey }}>
         {children}
     </AuthContext.Provider>
   );

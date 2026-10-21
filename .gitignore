@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+build-windows.bat
+release/*
+!release/sql-wasm.wasm
