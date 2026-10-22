@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { signJwt, verifyJwt } from './jwt';
 import { v4 as uuidv4 } from 'uuid';
 import uzipPkg from 'uzip';
-import { db } from './db';
+import { db, getSupabase } from './db';
 import { uploadToR2, getFromR2, guessContentType } from './r2';
 import {
   encryptBackupFiles,
@@ -372,6 +372,91 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
   const method = request.method.toUpperCase();
 
   try {
+    // =========================================================================
+    // HEALTH / DIAGNOSTICS (/api/health)
+    // =========================================================================
+    // Reports whether each required setting is present (never the values).
+    if (pathname === '/api/health' && (method === 'GET' || method === 'HEAD')) {
+      const supabase = getSupabase(env);
+      const hasR2Binding = Boolean(env?.R2_BUCKET && typeof env.R2_BUCKET.get === 'function');
+      const hasS3Credentials = Boolean(
+        getEnv(env, 'R2_ACCOUNT_ID') &&
+          getEnv(env, 'R2_ACCESS_KEY_ID') &&
+          getEnv(env, 'R2_SECRET_ACCESS_KEY') &&
+          getEnv(env, 'R2_BUCKET_NAME')
+      );
+
+      const storage: 'r2-binding' | 'r2-s3' | 'memory-fallback' = hasR2Binding
+        ? 'r2-binding'
+        : hasS3Credentials
+        ? 'r2-s3'
+        : 'memory-fallback';
+
+      const checks: Record<string, { ok: boolean; detail?: string }> = {
+        SUPABASE_URL: { ok: Boolean(getEnv(env, 'SUPABASE_URL')) },
+        SUPABASE_SECRET_KEY: {
+          ok: Boolean(
+            getEnv(env, 'SUPABASE_SECRET_KEY') ||
+              getEnv(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+              getEnv(env, 'SUPABASE_KEY')
+          ),
+        },
+        JWT_SECRET: {
+          ok: Boolean(getEnv(env, 'JWT_SECRET')),
+          detail: getEnv(env, 'JWT_SECRET') ? undefined : 'Using the insecure built-in fallback',
+        },
+        BACKUP_PASSWORD: { ok: Boolean(getEnv(env, 'BACKUP_PASSWORD')) },
+        TURNSTILE_SECRET_KEY: { ok: Boolean(getEnv(env, 'TURNSTILE_SECRET_KEY')) },
+        R2_BUCKET_NAME: { ok: Boolean(getEnv(env, 'R2_BUCKET_NAME')) },
+        R2_BUCKET_PATH: { ok: true, detail: getEnv(env, 'R2_BUCKET_PATH') || '(bucket root)' },
+        R2_PUBLIC_URL: { ok: true, detail: getEnv(env, 'R2_PUBLIC_URL') || '(served via /uploads/*)' },
+      };
+
+      // Verify the database schema is actually reachable.
+      let database: { ok: boolean; detail?: string } = { ok: false };
+      if (supabase) {
+        try {
+          const { error } = await supabase.from('users').select('id').limit(1);
+          database = error
+            ? { ok: false, detail: error.message }
+            : { ok: true, detail: 'schema reachable' };
+        } catch (err: any) {
+          database = { ok: false, detail: err?.message || 'connection failed' };
+        }
+      } else {
+        database = { ok: false, detail: 'Supabase client not configured' };
+      }
+
+      const storageStatus = {
+        ok: storage !== 'memory-fallback',
+        mode: storage,
+        detail:
+          storage === 'memory-fallback'
+            ? 'No R2 binding and no S3 credentials - uploads are stored in memory and are LOST on redeploy'
+            : storage === 'r2-binding'
+            ? 'Using the R2_BUCKET binding'
+            : 'Using the R2 S3-compatible API',
+      };
+
+      const allOk =
+        database.ok &&
+        storageStatus.ok &&
+        Object.values(checks).every((c) => c.ok);
+
+      return jsonResponse(
+        {
+          ok: allOk,
+          database,
+          storage: storageStatus,
+          checks,
+          hint: allOk
+            ? 'All required settings are present.'
+            : 'See the failing entries above. Names are case-sensitive and must use underscores (e.g. SUPABASE_URL, not "SUPABASE URL").',
+        },
+        allOk ? 200 : 503
+      );
+    }
+
     // =========================================================================
     // AUTH ROUTES (/api/auth/*)
     // =========================================================================

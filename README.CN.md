@@ -52,18 +52,30 @@
 3. *(可选)* **桶路径**：如需把媒体文件存放在桶的子目录下（例如 `media/`），在 **Settings -> Environment variables** 中设置 `R2_BUCKET_PATH=media`；留空则存放于桶根目录。
 4. *(可选)* 如果您为 R2 存储桶配置了公开访问域名，可将其配置到 `R2_PUBLIC_URL`；如果留空，系统会自动通过内置的 `/uploads/*` Cloudflare Function 代理读取媒体文件。
 
-> **注意**：本项目的 `wrangler.toml` **刻意不声明任何环境变量与 R2 绑定**。一旦在 `wrangler.toml` 中声明，Cloudflare Pages 控制台的环境变量页面会被锁定为只读状态（仅机密变量可编辑），您将无法自行配置 Supabase 凭据、R2 桶名称与桶路径。所有配置请一律在 Dashboard 中完成。
+> **注意**：本仓库**不包含 `wrangler.toml`**。Cloudflare Pages 只要检测到该文件，就会把「变量和密钥」页面锁定为只读（仅机密变量可编辑），使用者将无法自行配置 Supabase 凭据、R2 桶名称与桶路径。删除该文件后，所有配置项均可在 Dashboard 中自由增删改。
 
 ### 第三步：部署到 Cloudflare Pages
 
-1. 在 Cloudflare 控制台进入 **Workers & Pages -> Create application -> Pages -> Connect to Git**，选择您的代码仓库及 `serverless` 分支。
-2. 配置构建选项：
+1. 在 Cloudflare 控制台进入 **Workers & Pages -> Create application -> Pages -> Connect to Git**，选择您的代码仓库。
+2. **务必将部署分支切换为 `serverless`**（本分支包含 `functions/` 目录；若部署 `main` 分支则没有 Pages Functions，所有 `/api/*` 请求会落到静态资源并返回 `405 Method Not Allowed`）。
+3. 配置构建选项：
    - **Framework preset**：`Vite`
    - **Build command**：`npm run build`
    - **Build output directory**：`dist`
-3. 在 **Settings -> Environment variables** 中配置以下环境变量（见下表），然后触发部署即可。
+4. 在 **Settings -> Environment variables** 中配置以下环境变量（见下表），然后触发部署即可。
 
-> `wrangler.toml` 有意不包含 `[vars]` 段与 `[[r2_buckets]]` 绑定，以确保控制台的环境变量页面对本项目所有用户保持完全可编辑。
+### 第三步补充：Pages 项目设置
+
+由于本仓库不提供 `wrangler.toml`，以下几项需在 Cloudflare Pages 控制台中设置：
+
+| 控制台位置 | 配置项 | 值 |
+| :--- | :--- | :--- |
+| **Settings -> Build & deployments** | Build command | `npm run build` |
+| **Settings -> Build & deployments** | Build output directory | `dist` |
+| **Settings -> Builds & deployments** | Framework preset | `Vite` |
+| **Settings -> Functions -> Compatibility date** | 兼容日期 | `2024-11-01` 或更新 |
+| **Settings -> Functions -> Compatibility flags** | 兼容标志 | `nodejs_compat`（可选，建议保留） |
+| **Settings -> Functions -> R2 bucket bindings** | 变量名 | `R2_BUCKET` → 选择您的存储桶 |
 
 ## Cloudflare Pages 环境变量说明
 
@@ -132,7 +144,31 @@
 
 1. 将 `.env.example` 复制并重命名为 `.env`，填入您的 Supabase 和 Cloudflare R2 配置。
 2. 运行 `npm install` 安装所有依赖。
-3. 运行 `npm run dev` 启动本地开发服务器。
+3. 运行 `npm run dev` 启动本地开发服务器（Express + Vite 中间件）。
+
+如需在本地完整模拟 Cloudflare Pages Functions（含 `functions/` 目录与边缘运行时），可使用：
+
+```bash
+npm run build      # 先产出 dist/
+npm run dev:cf     # 通过 wrangler 在本地启动 Pages（默认 http://localhost:8788）
+```
+
+## 部署自检
+
+部署完成后，访问 `https://<你的域名>/api/health` 可得到配置自检报告（仅报告各项是否已配置，不会返回任何密钥值）：
+
+```json
+{
+  "ok": true,
+  "database": { "ok": true, "detail": "schema reachable" },
+  "storage": { "ok": true, "mode": "r2-binding", "detail": "Using the R2_BUCKET binding" },
+  "checks": { "SUPABASE_URL": { "ok": true }, "...": {} }
+}
+```
+
+- `ok` 为 `false` 时接口返回 `503`，并列出缺失项。
+- `storage.mode` 为 `memory-fallback` 表示既没有 `R2_BUCKET` 绑定也没有 S3 凭据，上传的文件只会暂存在内存中，重新部署后即丢失。
+- 若变量名写成了空格（例如 `SUPABASE URL`）而非下划线（`SUPABASE_URL`），也会被判定为未配置——变量名区分大小写且必须使用下划线。
 
 ## 许可证
 

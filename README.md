@@ -51,16 +51,17 @@ This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, e
 3. *(Optional)* **Bucket path**: to store media inside a sub-directory of the bucket (e.g. `media/`), set `R2_BUCKET_PATH=media` under **Settings -> Environment variables**; leave it empty to store objects at the bucket root.
 4. *(Optional)* If your R2 bucket has a custom domain or public bucket URL enabled, set it as `R2_PUBLIC_URL`. If left empty, media files are served automatically via the built-in `/uploads/*` Cloudflare Pages Function.
 
-> **Note**: this project's `wrangler.toml` deliberately declares **no environment variables and no R2 buckets**. Declaring them in `wrangler.toml` locks the Cloudflare Pages dashboard into read-only mode (only secrets stay editable), which would prevent you from configuring your own Supabase credentials, R2 bucket name and bucket path. Configure everything from the dashboard instead.
+> **Note**: this repository ships **without a `wrangler.toml`**. As soon as Cloudflare Pages detects that file, the "Variables and secrets" page is locked into read-only mode (only secrets remain editable), which prevents users from configuring their own Supabase credentials, R2 bucket name and bucket path. With the file removed, every setting can be added, edited and removed freely from the dashboard.
 
 ### Step 3: Deploy to Cloudflare Pages
 
-1. In the Cloudflare Dashboard, go to **Workers & Pages -> Create application -> Pages -> Connect to Git** and select your repository (`serverless` branch).
-2. Configure the build settings:
+1. In the Cloudflare Dashboard, go to **Workers & Pages -> Create application -> Pages -> Connect to Git** and select your repository.
+2. **Make sure the production branch is set to `serverless`** — this branch contains the `functions/` directory. Deploying `main` means there are no Pages Functions, so every `/api/*` request falls through to the static assets and returns `405 Method Not Allowed`.
+3. Configure the build settings:
    - **Framework preset**: `Vite`
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
-3. Add the required environment variables under **Settings -> Environment variables** (see the table below) and deploy.
+4. Add the required environment variables under **Settings -> Environment variables** (see the table below) and deploy.
 
 > `wrangler.toml` intentionally contains no `[vars]` section and no `[[r2_buckets]]` binding, so that the dashboard stays fully editable for every user of this project.
 
@@ -131,7 +132,31 @@ The repository includes a complete `.gitlab-ci.yml` pipeline that automatically 
 
 1. Copy `.env.example` to `.env` and fill in your Supabase and Cloudflare R2 credentials.
 2. Run `npm install` to install all dependencies.
-3. Run `npm run dev` to start the local development server.
+3. Run `npm run dev` to start the local development server (Express + Vite middleware).
+
+To fully simulate Cloudflare Pages Functions locally (including the `functions/` directory and the edge runtime), use:
+
+```bash
+npm run build      # produces dist/ first
+npm run dev:cf     # starts Pages via wrangler on http://localhost:8788
+```
+
+## Deployment Self-Check
+
+After deploying, visit `https://<your-domain>/api/health` for a configuration report. It only reports whether each setting is present — never the secret values:
+
+```json
+{
+  "ok": true,
+  "database": { "ok": true, "detail": "schema reachable" },
+  "storage": { "ok": true, "mode": "r2-binding", "detail": "Using the R2_BUCKET binding" },
+  "checks": { "SUPABASE_URL": { "ok": true }, "...": {} }
+}
+```
+
+- When `ok` is `false` the endpoint responds with `503` and lists the missing entries.
+- A `storage.mode` of `memory-fallback` means neither an `R2_BUCKET` binding nor S3 credentials are configured, so uploads only live in memory and are lost on redeploy.
+- Variable names are case-sensitive and must use underscores — `SUPABASE_URL`, not `SUPABASE URL`. Names written with spaces are reported as not configured.
 
 ## License
 
