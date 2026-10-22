@@ -180,5 +180,19 @@
   "configure_server": "服务器设置",
   "passwords_dont_match": "两次输入的密码不一致",
   "creator_only_fulfill": "只有许愿人可以确认心愿已实现",
-  "send_code_to_partner": "请将以下验证码发送给伴侣："
+  "send_code_to_partner": "请将以下验证码发送给伴侣：",
+  "pairing_code": "配对码",
+  "pairing_code_expires": "该配对码 15 分钟后失效。",
+  "pairing_code_expires_at": "有效期至 {{time}}。",
+  "pairing_code_sent": "把这个配对码分享给伴侣，即可完成配对。",
+  "pairing_code_failed": "无法生成配对码。",
+  "pairing_code_cancelled": "配对码已取消。",
+  "pairing_code_placeholder": "输入伴侣的配对码",
+  "generate_code": "生成配对码",
+  "regenerate_code": "重新生成配对码",
+  "cancel_pairing_code": "取消配对码",
+  "your_user_id": "你的用户 ID",
+  "pairing_failed": "与伴侣配对失败。",
+  "password_too_short": "密码长度至少为 8 个字符。",
+  "password_too_long": "密码长度不能超过 72 字节。"
 }

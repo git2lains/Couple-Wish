@@ -1,3 +1,17 @@
+# ---------------------------------------------------------------------------
+# Couple Wish - self hosted deployment
+#
+# The secrets below have NO defaults on purpose: the service refuses to start
+# without them, and a published default would be equivalent to no secret at
+# all (anyone could forge tokens or decrypt exported backups).
+#
+#   cp .env.example .env    # then fill in the required values
+#   openssl rand -base64 48 # -> JWT_SECRET      (min 32 chars)
+#   openssl rand -base64 32 # -> BACKUP_PASSWORD
+#
+# The PostgreSQL port is intentionally NOT published to the host: the database
+# must only be reachable from the app container.
+# ---------------------------------------------------------------------------
 services:
   app:
     build:
@@ -12,7 +26,7 @@ services:
       - DB_HOST=${DB_HOST:-db}
       - DB_PORT=${DB_PORT:-5432}
       - DB_USER=${DB_USER:-postgres}
-      - DB_PASSWORD=${DB_PASSWORD:-couplewish}
+      - DB_PASSWORD=${DB_PASSWORD:?DB_PASSWORD is required}
       - DB_NAME=${DB_NAME:-couplewish}
       - DATABASE_URL=${DATABASE_URL:-}
       # Supabase HTTP API (optional alternative to the direct PostgreSQL connection)
@@ -24,9 +38,12 @@ services:
       - R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-}
       - R2_BUCKET_NAME=${R2_BUCKET_NAME:-couple-wish}
       - R2_PUBLIC_URL=${R2_PUBLIC_URL:-}
-      # Security
-      - JWT_SECRET=${JWT_SECRET:-hM0kB5vA9jI2sW2lK5eE}
-      - BACKUP_PASSWORD=${BACKUP_PASSWORD:-fH3pE8uH2nN9oD7aT8zZ}
+      # Security - both are REQUIRED, there is no built-in fallback
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required (min 32 chars, e.g. openssl rand -base64 48)}
+      - BACKUP_PASSWORD=${BACKUP_PASSWORD:?BACKUP_PASSWORD is required (e.g. openssl rand -base64 32)}
+      # Only enable when the app really runs behind a reverse proxy that
+      # overwrites X-Forwarded-For / CF-Connecting-IP.
+      - TRUST_PROXY=${TRUST_PROXY:-false}
       # Cloudflare Turnstile (Web only)
       - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
       - TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
@@ -39,10 +56,8 @@ services:
     restart: always
     environment:
       - POSTGRES_USER=${DB_USER:-postgres}
-      - POSTGRES_PASSWORD=${DB_PASSWORD:-couplewish}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:?DB_PASSWORD is required}
       - POSTGRES_DB=${DB_NAME:-couplewish}
-    ports:
-      - "5432:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
       - ./supabase/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro

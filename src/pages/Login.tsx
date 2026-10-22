@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch, getApiBaseUrl, setApiBaseUrl } from "../lib/api";
-import { isMobilePlatform, isNativeMobileApp, shouldEnableTurnstile } from "../lib/platform";
+import { isNativeMobileApp, shouldShowTurnstileWidget } from "../lib/platform";
 import { Server } from "lucide-react";
 
 export default function Login() {
@@ -20,7 +20,7 @@ export default function Login() {
   const { t } = useTranslation();
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  const turnstileEnabled = shouldEnableTurnstile();
+  const showTurnstileWidget = shouldShowTurnstileWidget();
   const isNative = isNativeMobileApp();
 
   if (appUser) {
@@ -31,6 +31,13 @@ export default function Login() {
     e.preventDefault();
     setError("");
     if (isNative) {
+      // The Android build blocks cleartext traffic, so an `http://` backend
+      // would fail with an opaque network error. Reject it up front.
+      const trimmed = serverUrl.trim();
+      if (trimmed && !/^https:\/\//i.test(trimmed)) {
+        setError("The server URL must use https://");
+        return;
+      }
       setApiBaseUrl(serverUrl);
     }
     try {
@@ -40,8 +47,9 @@ export default function Login() {
         body: JSON.stringify({
           email,
           password,
-          turnstileToken: turnstileEnabled ? turnstileToken : undefined,
-          isMobile: isMobilePlatform(),
+          // The token is only defined when the widget actually rendered.
+          // The server decides whether a missing token is acceptable.
+          turnstileToken,
         })
       });
       const data = await res.json();
@@ -124,7 +132,7 @@ export default function Login() {
             </div>
           )}
           
-          {turnstileEnabled && siteKey && (
+          {showTurnstileWidget && siteKey && (
             <div className="flex justify-center mt-2 overflow-x-auto">
               <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
             </div>
@@ -132,7 +140,7 @@ export default function Login() {
 
           <button
             type="submit"
-            disabled={turnstileEnabled && !turnstileToken}
+            disabled={showTurnstileWidget && !turnstileToken}
             className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
           >
             {t("login")}

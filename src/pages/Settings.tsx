@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { Settings as SettingsIcon, Download, Upload, Lock, ShieldCheck, ArrowLeft, Key } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { getPasswordProblem } from "../lib/password";
 
 export default function Settings() {
   const { appUser, token } = useAuth();
@@ -25,6 +26,11 @@ export default function Settings() {
     if (!token) return;
     if (newPassword !== confirmPassword) {
       setPasswordMsg(t("passwords_dont_match") || "Passwords do not match.");
+      return;
+    }
+    const problem = getPasswordProblem(newPassword);
+    if (problem) {
+      setPasswordMsg(t(problem === "too_short" ? "password_too_short" : "password_too_long"));
       return;
     }
     try {
@@ -172,6 +178,9 @@ export default function Settings() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -182,6 +191,9 @@ export default function Settings() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

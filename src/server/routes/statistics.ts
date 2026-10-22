@@ -49,7 +49,8 @@ router.get('/', authenticateToken, async (req: AuthRequest, res) => {
       fulfilledByMe,
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[api] request failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 

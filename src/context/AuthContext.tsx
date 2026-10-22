@@ -26,10 +26,32 @@ const AuthContext = createContext<AuthContextType>({
   refreshUser: async () => {},
 });
 
+const TOKEN_STORAGE_KEY = "token";
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
+  // The bearer token lives in localStorage: the Capacitor WebView and the
+  // Authorization header design depend on it. It is never written to the
+  // console and it is dropped as soon as the server rejects it.
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [appUser, setAppUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const logout = () => {
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // Storage can be unavailable (private mode); the in-memory state is
+      // still cleared below.
+    }
+    setToken(null);
+    setAppUser(null);
+  };
 
   const fetchUser = async (currentToken: string) => {
     try {
@@ -40,6 +62,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const data = await res.json();
         setAppUser(data);
       } else {
+        // 401/403 means the server rejected the token: drop it immediately
+        // instead of keeping a token that is known to be invalid. Any other
+        // failure leaves the session unusable, so the token goes as well.
         logout();
       }
     } catch {
@@ -59,15 +84,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [token]);
 
   const login = (newToken: string, user: AppUser) => {
-    localStorage.setItem('token', newToken);
+    try {
+      localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
+    } catch {
+      // Ignore storage failures; the token still works for this session.
+    }
     setToken(newToken);
     setAppUser(user);
-  };
-
-  const logout = () => {
-    localStorage.removeItem('token');
-    setToken(null);
-    setAppUser(null);
   };
 
   const refreshUser = async () => {

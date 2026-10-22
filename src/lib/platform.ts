@@ -34,5 +34,15 @@ export function isMobilePlatform(): boolean {
 }
 
 export function shouldEnableTurnstile(): boolean {
-  return !isMobilePlatform() && Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
+  // A configured site key means the CAPTCHA is mandatory. This deliberately does
+  // NOT depend on the platform: a browser must never be able to silently skip
+  // the CAPTCHA just by claiming to be the native app.
+  return Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
+}
+
+export function shouldShowTurnstileWidget(): boolean {
+  // The Turnstile widget cannot be rendered inside the native (Capacitor)
+  // WebView. There the request is sent without a token and the server applies
+  // its documented native exemption (ALLOW_NATIVE_CAPTCHA_EXEMPTION).
+  return shouldEnableTurnstile() && !isNativeMobileApp();
 }

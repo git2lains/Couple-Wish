@@ -4,17 +4,123 @@ import { signJwt } from '../jwt';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
-import { verifyTurnstileToken, generateRecoveryKey } from '../worker-app';
+import { verifyTurnstileToken } from '../worker-app';
+import {
+  generateRecoveryKey,
+  getJwtTtlSeconds,
+  isValidEmail,
+  normalizeEmail,
+  randomNumericCode,
+  resolveJwtSecret,
+  validatePassword,
+} from '../security/auth-utils';
+import {
+  getClientIp,
+  limitAuthAttempt,
+  limitCodeAttempt,
+  limitGenericRequest,
+} from '../security/rate-limit';
 
 const router = express.Router();
 
-function getJwtSecret() {
-  return process.env.JWT_SECRET || 'supersecret_jwt_key_here';
+/**
+ * Applies a rate limit and answers with 429 when the budget is exhausted.
+ * Returns `true` when the request may continue.
+ */
+function allowRequest(
+  res: express.Response,
+  result: { ok: boolean; retryAfterSeconds: number },
+  message = 'Too many attempts. Please try again later.'
+): boolean {
+  if (result.ok) return true;
+  res.setHeader('Retry-After', String(result.retryAfterSeconds));
+  res.status(429).json({ error: message, retryAfter: result.retryAfterSeconds });
+  return false;
+}
+
+/** Maximum length of a stored/displayed nickname. */
+const MAX_NICKNAME_LENGTH = 64;
+
+/**
+ * Resolves the JWT secret or `null` when the server is misconfigured.
+ * Never falls back to a default secret: the caller must answer with a 500.
+ */
+function resolveSecretOrNull(): string | null {
+  try {
+    return resolveJwtSecret(process.env);
+  } catch (error: any) {
+    console.error(
+      '[auth] JWT secret is not configured correctly:',
+      error?.message || error
+    );
+    return null;
+  }
+}
+
+/**
+ * Resolves the token version nonce that is copied into every issued JWT.
+ * Rotating it invalidates all previously issued tokens (password change).
+ * Returns `undefined` when the database does not know the column yet.
+ */
+async function resolveTokenVersion(userId: string): Promise<string | undefined> {
+  try {
+    const current = await db.getUserTokenVersion(userId, process.env);
+    if (current) return current;
+    const rotated = await db.rotateUserTokenVersion(userId, process.env);
+    return rotated ?? undefined;
+  } catch (error: any) {
+    console.error('[auth] token version lookup failed:', error?.message || error);
+    return undefined;
+  }
+}
+
+/** Coerces a nickname to a trimmed, length-capped string. */
+function normalizeNickname(nickname: unknown): string {
+  if (nickname === null || nickname === undefined) {
+    return 'User';
+  }
+  const trimmed = String(nickname).trim();
+  if (!trimmed) {
+    return 'User';
+  }
+  return trimmed.slice(0, MAX_NICKNAME_LENGTH);
+}
+
+/**
+ * Looks a user up by the raw email first and falls back to the normalized
+ * (lowercased) address, so accounts registered with a mixed-case email keep
+ * working.
+ */
+async function findUserByEmail(email: unknown): Promise<any | null> {
+  const raw = typeof email === 'string' ? email.trim() : '';
+  if (raw) {
+    const byRaw = await db.getUserByEmail(raw);
+    if (byRaw) return byRaw;
+  }
+  const normalized = normalizeEmail(email);
+  if (normalized && normalized !== raw) {
+    return await db.getUserByEmail(normalized);
+  }
+  return null;
 }
 
 router.post('/register', async (req, res) => {
-  const { email, password, nickname, turnstileToken } = req.body;
+  const { email, password, nickname, turnstileToken } = req.body || {};
   try {
+    if (
+      !allowRequest(
+        res,
+        limitAuthAttempt(getClientIp(req.headers, req.ip), typeof email === 'string' ? email : '')
+      )
+    ) {
+      return;
+    }
+
+    const jwtSecret = resolveSecretOrNull();
+    if (!jwtSecret) {
+      return res.status(500).json({ error: 'Server misconfiguration' });
+    }
+
     const isTokenValid = await verifyTurnstileToken(
       turnstileToken,
       process.env,
@@ -25,7 +131,19 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'CAPTCHA verification failed' });
     }
 
-    const existing = await db.getUserByEmail(email);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Invalid email address' });
+    }
+
+    const passwordCheck = validatePassword(password);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const safeNickname = normalizeNickname(nickname);
+
+    const existing = await findUserByEmail(email);
     if (existing) return res.status(400).json({ error: 'Email already exists' });
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -33,21 +151,43 @@ router.post('/register', async (req, res) => {
 
     await db.createUser({
       id,
-      email,
+      email: normalizedEmail,
       password: hashedPassword,
-      nickname: nickname || 'User',
+      nickname: safeNickname,
     });
 
-    const token = await signJwt({ uid: id, email }, getJwtSecret());
-    res.json({ token, user: { uid: id, email, nickname } });
+    const token = await signJwt(
+      { uid: id, email: normalizedEmail, tv: await resolveTokenVersion(id) },
+      jwtSecret,
+      getJwtTtlSeconds(process.env)
+    );
+    res.json({
+      token,
+      user: { uid: id, email: normalizedEmail, nickname: safeNickname },
+    });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] register failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/login', async (req, res) => {
-  const { email, password, turnstileToken } = req.body;
+  const { email, password, turnstileToken } = req.body || {};
   try {
+    if (
+      !allowRequest(
+        res,
+        limitAuthAttempt(getClientIp(req.headers, req.ip), typeof email === 'string' ? email : '')
+      )
+    ) {
+      return;
+    }
+
+    const jwtSecret = resolveSecretOrNull();
+    if (!jwtSecret) {
+      return res.status(500).json({ error: 'Server misconfiguration' });
+    }
+
     const isTokenValid = await verifyTurnstileToken(
       turnstileToken,
       process.env,
@@ -58,13 +198,26 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'CAPTCHA verification failed' });
     }
 
-    const user = await db.getUserByEmail(email);
+    // Generic message for every failure so the response never reveals
+    // whether the address exists or which field was wrong.
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Invalid credentials' });
+    }
+    if (typeof password !== 'string' || password.length === 0) {
+      return res.status(400).json({ error: 'Invalid credentials' });
+    }
+
+    const user = await findUserByEmail(email);
     if (!user) return res.status(400).json({ error: 'Invalid credentials' });
 
     const validPassword = await bcrypt.compare(password, user.password);
     if (!validPassword) return res.status(400).json({ error: 'Invalid credentials' });
 
-    const token = await signJwt({ uid: user.id, email: user.email }, getJwtSecret());
+    const token = await signJwt(
+      { uid: user.id, email: user.email, tv: await resolveTokenVersion(user.id) },
+      jwtSecret,
+      getJwtTtlSeconds(process.env)
+    );
     res.json({
       token,
       user: {
@@ -75,7 +228,8 @@ router.post('/login', async (req, res) => {
       },
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] login failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -92,14 +246,20 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
       createdAt: user.createdAt,
     });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] /me failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
-  const { oldPassword, newPassword } = req.body;
+  const { oldPassword, newPassword } = req.body || {};
   if (!oldPassword || !newPassword) return res.status(400).json({ error: 'Missing fields' });
   try {
+    const passwordCheck = validatePassword(newPassword);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
     const user = await db.getUserById(req.user.uid);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
@@ -111,15 +271,27 @@ router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
     if (!updated) {
       return res.status(400).json({ error: 'Failed to update password in database' });
     }
+    // Invalidate every token that was issued before the password change.
+    await db.rotateUserTokenVersion(req.user.uid, process.env);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] password update failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/forgot-password/request', async (req, res) => {
-  const { email, turnstileToken } = req.body;
+  const { email, turnstileToken } = req.body || {};
   try {
+    if (
+      !allowRequest(
+        res,
+        limitAuthAttempt(getClientIp(req.headers, req.ip), typeof email === 'string' ? email : '')
+      )
+    ) {
+      return;
+    }
+
     const isTokenValid = await verifyTurnstileToken(
       turnstileToken,
       process.env,
@@ -128,7 +300,11 @@ router.post('/forgot-password/request', async (req, res) => {
     );
     if (!isTokenValid) return res.status(400).json({ error: 'CAPTCHA verification failed' });
 
-    const user = await db.getUserByEmail(email);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Invalid email address' });
+    }
+
+    const user = await findUserByEmail(email);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
     if (!user.partnerId) {
@@ -143,7 +319,8 @@ router.post('/forgot-password/request', async (req, res) => {
     });
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] forgot-password request failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
@@ -152,14 +329,16 @@ router.get('/forgot-password/pending', authenticateToken, async (req: AuthReques
     const requests = await db.getPendingPasswordResetRequests(req.user.uid);
     res.json(requests);
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] forgot-password pending failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/forgot-password/approve', authenticateToken, async (req: AuthRequest, res) => {
-  const { requestId } = req.body;
+  const { requestId } = req.body || {};
   try {
-    const code = Math.floor(10000000 + Math.random() * 90000000).toString();
+    // Cryptographically secure code (8 digits, uniform distribution).
+    const code = randomNumericCode(8);
     const hashedCode = await bcrypt.hash(code, 10);
     const expiresAt = new Date(Date.now() + 30 * 60000);
 
@@ -176,14 +355,29 @@ router.post('/forgot-password/approve', authenticateToken, async (req: AuthReque
 
     res.json({ code });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] forgot-password approve failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/forgot-password/reset-with-code', async (req, res) => {
-  const { email, code, newPassword } = req.body;
+  const { email, code, newPassword } = req.body || {};
   try {
-    const user = await db.getUserByEmail(email);
+    if (
+      !allowRequest(
+        res,
+        limitCodeAttempt(getClientIp(req.headers, req.ip), typeof email === 'string' ? email : '')
+      )
+    ) {
+      return;
+    }
+
+    const passwordCheck = validatePassword(newPassword);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
+    const user = await findUserByEmail(email);
     if (!user) return res.status(400).json({ error: 'Invalid request' });
 
     const resetReq = await db.getLatestApprovedResetRequest(user.id);
@@ -193,24 +387,49 @@ router.post('/forgot-password/reset-with-code', async (req, res) => {
       return res.status(400).json({ error: 'Code expired' });
     }
 
+    if (typeof code !== 'string' || code.length === 0) {
+      return res.status(400).json({ error: 'Invalid code' });
+    }
+
     const validCode = await bcrypt.compare(code, resetReq.code);
     if (!validCode) return res.status(400).json({ error: 'Invalid code' });
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await db.updateUser(user.id, { password: hashedPassword });
+    // Invalidate every token that was issued before the reset.
+    await db.rotateUserTokenVersion(user.id, process.env);
     await db.markResetRequestUsed(resetReq.id);
 
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] reset-with-code failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/forgot-password/reset-with-key', async (req, res) => {
-  const { email, recoveryKey, newPassword } = req.body;
+  const { email, recoveryKey, newPassword } = req.body || {};
   try {
-    const user = await db.getUserByEmail(email);
+    if (
+      !allowRequest(
+        res,
+        limitCodeAttempt(getClientIp(req.headers, req.ip), typeof email === 'string' ? email : '')
+      )
+    ) {
+      return;
+    }
+
+    const passwordCheck = validatePassword(newPassword);
+    if (!passwordCheck.ok) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+
+    const user = await findUserByEmail(email);
     if (!user || !user.recoveryKey) {
+      return res.status(400).json({ error: 'Invalid recovery key' });
+    }
+
+    if (typeof recoveryKey !== 'string' || recoveryKey.length === 0) {
       return res.status(400).json({ error: 'Invalid recovery key' });
     }
 
@@ -219,31 +438,50 @@ router.post('/forgot-password/reset-with-key', async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await db.updateUser(user.id, { password: hashedPassword, recoveryKey: null });
+    // Invalidate every token that was issued before the reset.
+    await db.rotateUserTokenVersion(user.id, process.env);
 
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] reset-with-key failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.get('/recovery-key/check', authenticateToken, async (req: AuthRequest, res) => {
   try {
+    if (!allowRequest(res, limitGenericRequest(getClientIp(req.headers, req.ip)))) {
+      return;
+    }
     const user = await db.getUserById(req.user.uid);
     if (!user) return res.sendStatus(404);
     res.json({ hasKey: !!user.recoveryKey });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] recovery-key check failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
 router.post('/recovery-key/generate', authenticateToken, async (req: AuthRequest, res) => {
   try {
+    if (
+      !allowRequest(
+        res,
+        limitCodeAttempt(getClientIp(req.headers, req.ip), req.user?.email || '')
+      )
+    ) {
+      return;
+    }
+    // CSPRNG backed recovery key (no Math.random).
     const key = generateRecoveryKey();
     const hashedKey = await bcrypt.hash(key, 10);
     await db.updateUser(req.user.uid, { recoveryKey: hashedKey });
+    // The old recovery key is dead - invalidate the tokens issued with it.
+    await db.rotateUserTokenVersion(req.user.uid, process.env);
     res.json({ key });
   } catch (error: any) {
-    res.status(500).json({ error: error.message });
+    console.error('[auth] recovery-key generate failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 

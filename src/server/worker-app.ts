@@ -8,14 +8,62 @@ import {
   encryptBackupFiles,
   decryptBackupFiles,
   hasBackupManifest,
+  hasBackupManifestMac,
+  resolveBackupIterations,
 } from './backup-crypto';
+import { canModifyWish, canViewWish, canViewWishLogs } from './security/access';
+import {
+  generateRecoveryKey as authUtilsGenerateRecoveryKey,
+  getJwtTtlSeconds,
+  isValidEmail,
+  normalizeEmail,
+  randomNumericCode,
+  resolveJwtSecret,
+  validatePassword,
+} from './security/auth-utils';
+import {
+  buildCorsHeaders,
+  buildPreflightResponse,
+  resolveRequestOrigin,
+} from './security/cors';
+import { getEnvFlag, MissingConfigError, readEnv as readConfigEnv } from './security/config';
+import {
+  getClientIp,
+  limitAuthAttempt,
+  limitCodeAttempt,
+  limitGenericRequest,
+  limitPairAttempt,
+  limitUploadAttempt,
+} from './security/rate-limit';
+import {
+  handlePairAccept,
+  handlePairCancel,
+  handlePairRequest,
+} from './security/pairing';
+import {
+  MAX_UPLOAD_BYTES,
+  resolveUploadExtension,
+  safeContentTypeFor,
+  sanitizeUpload,
+} from './security/upload-policy';
 
 const uzip: any = (uzipPkg as any).default || uzipPkg;
 
+const LOG_TYPES = ['text', 'image', 'video'];
+const WISH_STATUSES = ['pending', 'in_progress', 'fulfilled'];
+
+/**
+ * Origin independent CORS defaults.
+ *
+ * `Access-Control-Allow-Origin` is deliberately NOT part of this constant:
+ * the API uses the `Authorization: Bearer` scheme and must never answer with
+ * `*`. The allow-listed origin is computed per request in `handleApiRequest`.
+ */
 export const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Platform',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Max-Age': '86400',
+  'Vary': 'Origin',
 };
 
 function getEnv(env: any, key: string): string | undefined {
@@ -34,60 +82,48 @@ function getEnv(env: any, key: string): string | undefined {
 }
 
 function getJwtSecret(env?: any): string {
-  return getEnv(env, 'JWT_SECRET') || 'supersecret_jwt_key_here';
+  // Fail closed: there is no built-in fallback secret. A missing or too short
+  // JWT_SECRET must stop the request instead of silently accepting (or
+  // issuing) tokens signed with a publicly known constant.
+  return resolveJwtSecret(env);
 }
 
-function jsonResponse(data: any, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      ...CORS_HEADERS,
-      'Content-Type': 'application/json',
-    },
-  });
+function readHeader(headers: Headers | Record<string, any>, name: string): string {
+  if (headers && typeof (headers as Headers).get === 'function') {
+    return ((headers as Headers).get(name) || '').trim();
+  }
+  const lower = name.toLowerCase();
+  const val = (headers as Record<string, any>)?.[lower] ?? (headers as Record<string, any>)?.[name];
+  return Array.isArray(val) ? String(val[0] || '').trim() : String(val || '').trim();
 }
 
-function statusResponse(status: number, message = ''): Response {
-  return new Response(message || null, {
-    status,
-    headers: CORS_HEADERS,
-  });
-}
+/**
+ * Origins a native (Capacitor) WebView can legitimately send.
+ * `http://localhost` is intentionally excluded: only the real WebView
+ * origins may claim the native exemption.
+ */
+const NATIVE_APP_REQUEST_ORIGINS = ['capacitor://localhost', 'https://localhost'];
 
+/**
+ * Detects a request issued by the native (Capacitor) app.
+ *
+ * The decision is based on the `Origin` header - which a browser cannot forge
+ * (a hostile web page can never make the browser send `capacitor://localhost`
+ * or `https://localhost`) - combined with the informational client platform
+ * header. Client supplied body fields and the User-Agent are NOT trusted:
+ * they used to let any caller skip the CAPTCHA entirely.
+ *
+ * A non-browser client can still spoof both headers, so this is a
+ * defence-in-depth signal; the rate limiter is the real backstop.
+ */
 export function isMobileRequest(
   headers: Headers | Record<string, any>,
   body?: any
 ): boolean {
-  const getHeader = (name: string): string => {
-    if (headers && typeof (headers as Headers).get === 'function') {
-      return ((headers as Headers).get(name) || '').trim();
-    }
-    const lower = name.toLowerCase();
-    const val = (headers as Record<string, any>)?.[lower] ?? (headers as Record<string, any>)?.[name];
-    return Array.isArray(val) ? String(val[0] || '').trim() : String(val || '').trim();
-  };
-
-  const clientPlatform = getHeader('x-client-platform').toLowerCase();
-  if (clientPlatform === 'mobile') return true;
-
-  if (body && body.isMobile === true) return true;
-
-  const origin = getHeader('origin').toLowerCase();
-  if (
-    origin === 'capacitor://localhost' ||
-    origin === 'http://localhost' ||
-    origin === 'https://localhost' ||
-    origin.startsWith('capacitor://')
-  ) {
-    return true;
-  }
-
-  const userAgent = getHeader('user-agent');
-  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|wv/i.test(userAgent)) {
-    return true;
-  }
-
-  return false;
+  const origin = readHeader(headers, 'origin').toLowerCase();
+  if (!origin) return false;
+  if (!NATIVE_APP_REQUEST_ORIGINS.includes(origin)) return false;
+  return readHeader(headers, 'x-client-platform').toLowerCase() === 'mobile';
 }
 
 export async function verifyTurnstileToken(
@@ -96,41 +132,61 @@ export async function verifyTurnstileToken(
   headers?: Headers | Record<string, any>,
   body?: any
 ): Promise<boolean> {
-  if (headers && isMobileRequest(headers, body)) {
-    return true;
-  }
-  if (body && body.isMobile === true) {
-    return true;
-  }
-
   const secretKey = getEnv(env, 'TURNSTILE_SECRET_KEY');
-  if (!secretKey) return true; // Disabled when secret key is not configured
-  if (!token) return false;
 
-  try {
-    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: `secret=${encodeURIComponent(secretKey)}&response=${encodeURIComponent(token)}`,
-    });
+  // A token is the strongest proof: always verify it when one is present.
+  if (token) {
+    if (!secretKey) return true; // CAPTCHA disabled entirely
+    try {
+      const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `secret=${encodeURIComponent(secretKey)}&response=${encodeURIComponent(token)}`,
+      });
 
-    const data: any = await response.json();
-    return Boolean(data.success);
-  } catch {
-    return false;
+      const data: any = await response.json();
+      return Boolean(data.success);
+    } catch {
+      return false;
+    }
   }
+
+  // No token: only the native app may skip the CAPTCHA, and only when the
+  // operator explicitly allows it.
+  const allowNativeExemption = getEnvFlag(env, 'ALLOW_NATIVE_CAPTCHA_EXEMPTION', true);
+  if (allowNativeExemption && headers && isMobileRequest(headers, body)) {
+    return true;
+  }
+
+  if (!secretKey) return true; // CAPTCHA disabled entirely
+  return false;
 }
 
 export function generateRecoveryKey(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let key = '';
-  for (let i = 0; i < 25; i++) {
-    if (i > 0 && i % 5 === 0) key += '-';
-    key += chars.charAt(Math.floor(Math.random() * chars.length));
+  // Re-exported from ./security/auth-utils (CSPRNG). The previous
+  // implementation used Math.random(), which is not a secure PRNG.
+  return authUtilsGenerateRecoveryKey();
+}
+
+/**
+ * Resolves the token version nonce that is copied into every issued JWT.
+ *
+ * Rotating the nonce invalidates all previously issued tokens, which is what
+ * happens on a password change / reset. Returns `undefined` when the database
+ * does not know the column yet (the check is then skipped).
+ */
+async function resolveTokenVersion(userId: string, env?: any): Promise<string | undefined> {
+  try {
+    const current = await db.getUserTokenVersion(userId, env);
+    if (current) return current;
+    const rotated = await db.rotateUserTokenVersion(userId, env);
+    return rotated ?? undefined;
+  } catch (error: any) {
+    console.error('[auth] token version lookup failed:', error?.message || error);
+    return undefined;
   }
-  return key;
 }
 
 async function authenticateRequest(
@@ -142,8 +198,32 @@ async function authenticateRequest(
   if (!token) {
     return { errorStatus: 401 };
   }
+
+  let jwtSecret: string;
   try {
-    const decoded = await verifyJwt(token, getJwtSecret(env));
+    jwtSecret = getJwtSecret(env);
+  } catch (error: any) {
+    // A misconfigured server must not be reported as "invalid token".
+    console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
+    return { errorStatus: 500 };
+  }
+
+  try {
+    const decoded = await verifyJwt(token, jwtSecret);
+    if (!decoded || typeof decoded.uid !== 'string' || decoded.uid.trim() === '') {
+      return { errorStatus: 403 };
+    }
+
+    // A password change / reset rotates the stored token version nonce. A
+    // token whose `tv` claim differs from the stored nonce was issued before
+    // that rotation (or the claim was stripped) and must be rejected.
+    // `getUserTokenVersion` returns null on a database that does not know the
+    // column yet - the check is then skipped (graceful degradation).
+    const storedTokenVersion = await db.getUserTokenVersion(decoded.uid, env);
+    if (storedTokenVersion && storedTokenVersion !== String(decoded.tv ?? '')) {
+      return { errorStatus: 403 };
+    }
+
     return { user: decoded };
   } catch {
     return { errorStatus: 403 };
@@ -227,8 +307,15 @@ export async function buildBackupZipBuffer(userId: string, env?: any): Promise<U
 
   // Encrypt the payload with BACKUP_PASSWORD (AES-256-GCM via WebCrypto).
   // Already-encrypted payloads are stored uncompressed inside the ZIP.
-  const password = getEnv(env, 'BACKUP_PASSWORD') || 'default_password';
-  const encryptedFiles = await encryptBackupFiles(filesMap, password);
+  // FAIL CLOSED: without BACKUP_PASSWORD the archive would be "encrypted"
+  // with a publicly known password, so the export is refused.
+  const password = readConfigEnv(env, 'BACKUP_PASSWORD');
+  if (!password) {
+    throw new MissingConfigError('BACKUP_PASSWORD');
+  }
+  const encryptedFiles = await encryptBackupFiles(filesMap, password, {
+    iterations: resolveBackupIterations(env),
+  });
 
   const encodedZip = uzip.encode(encryptedFiles, true);
   return encodedZip instanceof Uint8Array ? encodedZip : new Uint8Array(encodedZip);
@@ -275,7 +362,12 @@ export async function importBackupZipBuffer(
   env?: any,
   legacyParser?: (bytes: Uint8Array, pwd: string) => Promise<Record<string, Uint8Array>>
 ): Promise<{ status: number; body: any }> {
-  const password = getEnv(env, 'BACKUP_PASSWORD') || 'default_password';
+  // FAIL CLOSED: a missing BACKUP_PASSWORD must never silently fall back to
+  // a well known default.
+  const password = readConfigEnv(env, 'BACKUP_PASSWORD');
+  if (!password) {
+    return { status: 500, body: { error: 'Backup service is not configured' } };
+  }
   let entries: Record<string, Uint8Array>;
   try {
     entries = await parseZipEntries(zipBytes, password, legacyParser);
@@ -287,10 +379,33 @@ export async function importBackupZipBuffer(
   }
 
   // Decrypt password-protected archives (v2 format produced by this app).
-  // Legacy archives without a manifest are imported as-is.
-  if (hasBackupManifest(entries)) {
+  //
+  // An archive is only accepted when its manifest is AUTHENTICATED (i.e. it
+  // carries a `mac` field). A manifest without a MAC - and an archive without
+  // any manifest at all - is unauthenticated and may only be imported when the
+  // operator explicitly enables the legacy path
+  // (ALLOW_LEGACY_BACKUP_IMPORT, default: disabled).
+  const allowLegacyUnauthenticatedManifest = getEnvFlag(
+    env,
+    'ALLOW_LEGACY_BACKUP_IMPORT',
+    false
+  );
+
+  if (!hasBackupManifest(entries)) {
+    // Legacy archive (unencrypted / ZipCrypto) without any manifest.
+    if (!allowLegacyUnauthenticatedManifest) {
+      return { status: 403, body: { error: 'Invalid backup file or password' } };
+    }
+  } else {
+    // A manifest without a MAC is attacker controlled - reject it unless the
+    // legacy path was explicitly enabled.
+    if (!hasBackupManifestMac(entries) && !allowLegacyUnauthenticatedManifest) {
+      return { status: 403, body: { error: 'Invalid backup file or password' } };
+    }
     try {
-      entries = await decryptBackupFiles(entries, password);
+      entries = await decryptBackupFiles(entries, password, {
+        allowLegacyUnauthenticatedManifest,
+      });
     } catch {
       return { status: 403, body: { error: 'Invalid backup file or password' } };
     }
@@ -309,31 +424,48 @@ export async function importBackupZipBuffer(
   }
 
   const decoder = new TextDecoder();
-  const emailsData = JSON.parse(decoder.decode(emailsBuf));
-  const requiredEmails: string[] = emailsData.emails || [];
 
-  if (requiredEmails.length > 0) {
-    const existingUsers = await db.getUsersByEmails(requiredEmails, env);
-    const existingEmails = existingUsers.map((u: any) => u.email);
-    const missingEmails = requiredEmails.filter((e: string) => !existingEmails.includes(e));
-    if (missingEmails.length > 0) {
-      return {
-        status: 403,
-        body: {
-          error: `Cannot import. Missing required emails in system: ${missingEmails.join(', ')}`,
-        },
-      };
-    }
-
-    const currentUser = await db.getUserById(userId, env);
-    const currentUserEmail = currentUser?.email;
-    if (!requiredEmails.includes(currentUserEmail)) {
-      return {
-        status: 403,
-        body: { error: 'Cannot import. This backup belongs to another account.' },
-      };
-    }
+  // The archive MUST contain the accounts it belongs to. An empty or missing
+  // list must never skip the ownership check - otherwise any authenticated
+  // user could import (and overwrite) another couple's data.
+  let emailsData: any;
+  try {
+    emailsData = JSON.parse(decoder.decode(emailsBuf));
+  } catch {
+    return { status: 400, body: { error: 'Invalid backup file: missing emails.json' } };
   }
+
+  const requiredEmails: string[] = Array.isArray(emailsData?.emails)
+    ? emailsData.emails.filter((e: any) => typeof e === 'string' && e.trim() !== '')
+    : [];
+
+  if (requiredEmails.length === 0) {
+    return { status: 400, body: { error: 'Invalid backup file: missing emails.json' } };
+  }
+
+  const existingUsers = await db.getUsersByEmails(requiredEmails, env);
+  const existingEmails = existingUsers.map((u: any) => u.email);
+  const missingEmails = requiredEmails.filter((e: string) => !existingEmails.includes(e));
+  if (missingEmails.length > 0) {
+    return {
+      status: 403,
+      body: {
+        error: `Cannot import. Missing required emails in system: ${missingEmails.join(', ')}`,
+      },
+    };
+  }
+
+  const currentUser = await db.getUserById(userId, env);
+  const currentUserEmail = currentUser?.email;
+  if (!currentUserEmail || !requiredEmails.includes(currentUserEmail)) {
+    return {
+      status: 403,
+      body: { error: 'Cannot import. This backup belongs to another account.' },
+    };
+  }
+
+  // Only the importing account and its partner may be written.
+  const allowedUserIds = [userId, currentUser?.partnerId].filter(Boolean).map(String);
 
   const wishes = JSON.parse(decoder.decode(wishesBuf));
   const logs = JSON.parse(decoder.decode(logsBuf));
@@ -344,9 +476,14 @@ export async function importBackupZipBuffer(
       if (item.content && typeof item.content === 'string' && item.content.startsWith('media/')) {
         const mediaBytes = entries[item.content];
         if (mediaBytes) {
-          const ext = item.content.split('.').pop() || 'png';
-          const newFileName = `${uuidv4()}.${ext}`;
-          const contentType = guessContentType(newFileName);
+          // The archive is untrusted input: the extension and the content type
+          // are derived from the allow list, never from the entry name.
+          const rawExt = (item.content.split('.').pop() || '').toLowerCase();
+          const contentType = safeContentTypeFor(
+            guessContentType(rawExt ? `file.${rawExt}` : 'file.bin')
+          );
+          const extension = resolveUploadExtension(contentType) || '.bin';
+          const newFileName = `${uuidv4()}${extension}`;
           const uploadedUrl = await uploadToR2(env, newFileName, mediaBytes, contentType);
           item.content = uploadedUrl;
         }
@@ -357,19 +494,49 @@ export async function importBackupZipBuffer(
   await decodeMedia(logs);
   await decodeMedia(secrets);
 
-  await db.importBackupData({ wishes, logs, secrets }, env);
+  const dropped = await db.importBackupData({ wishes, logs, secrets }, env, allowedUserIds);
 
-  return { status: 200, body: { success: true, message: 'Import successful' } };
+  return { status: 200, body: { success: true, message: 'Import successful', dropped } };
 }
 
 export async function handleApiRequest(request: Request, env: any = {}): Promise<Response> {
+  const requestOrigin = resolveRequestOrigin(request.headers);
+  const corsHeaders = buildCorsHeaders(requestOrigin, env);
+
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    return buildPreflightResponse(requestOrigin, env);
   }
 
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method.toUpperCase();
+  const clientIp = getClientIp(request.headers);
+
+  // Request scoped response helpers: the CORS headers depend on the Origin
+  // of THIS request, so they must never be shared between requests.
+  const jsonResponse = (
+    data: any,
+    status = 200,
+    extraHeaders?: Record<string, string>
+  ): Response =>
+    new Response(JSON.stringify(data), {
+      status,
+      headers: {
+        ...corsHeaders,
+        'Content-Type': 'application/json',
+        ...(extraHeaders || {}),
+      },
+    });
+
+  const statusResponse = (status: number, message = ''): Response =>
+    new Response(message || null, { status, headers: corsHeaders });
+
+  const rateLimitResponse = (message: string, retryAfterSeconds: number): Response =>
+    jsonResponse(
+      { error: message, retryAfter: retryAfterSeconds },
+      429,
+      { 'Retry-After': String(retryAfterSeconds) }
+    );
 
   try {
     // =========================================================================
@@ -403,9 +570,16 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         },
         JWT_SECRET: {
           ok: Boolean(getEnv(env, 'JWT_SECRET')),
-          detail: getEnv(env, 'JWT_SECRET') ? undefined : 'Using the insecure built-in fallback',
+          detail: getEnv(env, 'JWT_SECRET')
+            ? undefined
+            : 'Required - the server refuses to sign or verify tokens without it',
         },
-        BACKUP_PASSWORD: { ok: Boolean(getEnv(env, 'BACKUP_PASSWORD')) },
+        BACKUP_PASSWORD: {
+          ok: Boolean(getEnv(env, 'BACKUP_PASSWORD')),
+          detail: getEnv(env, 'BACKUP_PASSWORD')
+            ? undefined
+            : 'Required - backup export/import is disabled without it',
+        },
         TURNSTILE_SECRET_KEY: { ok: Boolean(getEnv(env, 'TURNSTILE_SECRET_KEY')) },
         R2_BUCKET_NAME: { ok: Boolean(getEnv(env, 'R2_BUCKET_NAME')) },
         R2_BUCKET_PATH: { ok: true, detail: getEnv(env, 'R2_BUCKET_PATH') || '(bucket root)' },
@@ -418,10 +592,11 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         try {
           const { error } = await supabase.from('users').select('id').limit(1);
           database = error
-            ? { ok: false, detail: error.message }
+            ? { ok: false, detail: 'database query failed' }
             : { ok: true, detail: 'schema reachable' };
         } catch (err: any) {
-          database = { ok: false, detail: err?.message || 'connection failed' };
+          console.error('[health] database check failed:', err);
+          database = { ok: false, detail: 'database check failed' };
         }
       } else {
         database = { ok: false, detail: 'Supabase client not configured' };
@@ -464,12 +639,37 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const body: any = await request.json();
       const { email, password, nickname, turnstileToken } = body;
 
+      const rate = limitAuthAttempt(clientIp, typeof email === 'string' ? email : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
       if (!isTokenValid) {
         return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
       }
 
-      const existing = await db.getUserByEmail(email, env);
+      if (!isValidEmail(email)) {
+        return jsonResponse({ error: 'Invalid email address' }, 400);
+      }
+      const passwordCheck = validatePassword(password);
+      if (!passwordCheck.ok) {
+        return jsonResponse({ error: passwordCheck.error }, 400);
+      }
+
+      let jwtSecret: string;
+      try {
+        jwtSecret = getJwtSecret(env);
+      } catch (error: any) {
+        console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
+        return jsonResponse({ error: 'Server misconfiguration' }, 500);
+      }
+
+      const normalizedEmail = normalizeEmail(email);
+      const safeNickname = String(nickname ?? '').trim().slice(0, 64) || 'User';
+
+      let existing = await db.getUserByEmail(String(email).trim(), env);
+      if (!existing) existing = await db.getUserByEmail(normalizedEmail, env);
       if (existing) {
         return jsonResponse({ error: 'Email already exists' }, 400);
       }
@@ -478,24 +678,41 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const id = uuidv4();
 
       await db.createUser(
-        { id, email, password: hashedPassword, nickname: nickname || 'User' },
+        { id, email: normalizedEmail, password: hashedPassword, nickname: safeNickname },
         env
       );
 
-      const token = await signJwt({ uid: id, email }, getJwtSecret(env));
-      return jsonResponse({ token, user: { uid: id, email, nickname } });
+      const token = await signJwt(
+        { uid: id, email: normalizedEmail, tv: await resolveTokenVersion(id, env) },
+        jwtSecret,
+        getJwtTtlSeconds(env)
+      );
+      return jsonResponse({
+        token,
+        user: { uid: id, email: normalizedEmail, nickname: safeNickname },
+      });
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body: any = await request.json();
       const { email, password, turnstileToken } = body;
 
+      const rate = limitAuthAttempt(clientIp, typeof email === 'string' ? email : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
       if (!isTokenValid) {
         return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
       }
 
-      const user = await db.getUserByEmail(email, env);
+      if (!isValidEmail(email) || typeof password !== 'string' || password.length === 0) {
+        return jsonResponse({ error: 'Invalid credentials' }, 400);
+      }
+
+      let user = await db.getUserByEmail(String(email).trim(), env);
+      if (!user) user = await db.getUserByEmail(normalizeEmail(email), env);
       if (!user) {
         return jsonResponse({ error: 'Invalid credentials' }, 400);
       }
@@ -505,7 +722,11 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return jsonResponse({ error: 'Invalid credentials' }, 400);
       }
 
-      const token = await signJwt({ uid: user.id, email: user.email }, getJwtSecret(env));
+      const token = await signJwt(
+        { uid: user.id, email: user.email, tv: await resolveTokenVersion(user.id, env) },
+        getJwtSecret(env),
+        getJwtTtlSeconds(env)
+      );
       return jsonResponse({
         token,
         user: {
@@ -549,11 +770,18 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const validPassword = await bcrypt.compare(oldPassword, user.password);
       if (!validPassword) return jsonResponse({ error: 'Invalid old password' }, 401);
 
+      const passwordCheck = validatePassword(newPassword);
+      if (!passwordCheck.ok) {
+        return jsonResponse({ error: passwordCheck.error }, 400);
+      }
+
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       const updated = await db.updateUser(auth.user.uid, { password: hashedPassword }, env);
       if (!updated) {
         return jsonResponse({ error: 'Failed to update password in database' }, 400);
       }
+      // Invalidate every token that was issued before the password change.
+      await db.rotateUserTokenVersion(auth.user.uid, env);
       return jsonResponse({ success: true });
     }
 
@@ -561,10 +789,20 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const body: any = await request.json();
       const { email, turnstileToken } = body;
 
+      const rate = limitAuthAttempt(clientIp, typeof email === 'string' ? email : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
       if (!isTokenValid) return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
 
-      const user = await db.getUserByEmail(email, env);
+      if (!isValidEmail(email)) {
+        return jsonResponse({ error: 'Invalid email address' }, 400);
+      }
+
+      let user = await db.getUserByEmail(String(email).trim(), env);
+      if (!user) user = await db.getUserByEmail(normalizeEmail(email), env);
       if (!user) return jsonResponse({ error: 'User not found' }, 404);
       if (!user.partnerId) {
         return jsonResponse({ error: 'No partner associated with this account' }, 400);
@@ -593,7 +831,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const body: any = await request.json();
       const { requestId } = body;
 
-      const code = Math.floor(10000000 + Math.random() * 90000000).toString();
+      const code = randomNumericCode(8);
       const hashedCode = await bcrypt.hash(code, 10);
       const expiresAt = new Date(Date.now() + 30 * 60000);
 
@@ -617,7 +855,22 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const body: any = await request.json();
       const { email, code, newPassword } = body;
 
-      const user = await db.getUserByEmail(email, env);
+      const rate = limitCodeAttempt(clientIp, typeof email === 'string' ? email : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      if (!isValidEmail(email) || typeof code !== 'string' || code.length === 0) {
+        return jsonResponse({ error: 'Invalid request' }, 400);
+      }
+
+      const passwordCheck = validatePassword(newPassword);
+      if (!passwordCheck.ok) {
+        return jsonResponse({ error: passwordCheck.error }, 400);
+      }
+
+      let user = await db.getUserByEmail(String(email).trim(), env);
+      if (!user) user = await db.getUserByEmail(normalizeEmail(email), env);
       if (!user) return jsonResponse({ error: 'Invalid request' }, 400);
 
       const resetReq = await db.getLatestApprovedResetRequest(user.id, env);
@@ -632,6 +885,8 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await db.updateUser(user.id, { password: hashedPassword }, env);
+      // Invalidate every token that was issued before the reset.
+      await db.rotateUserTokenVersion(user.id, env);
       await db.markResetRequestUsed(resetReq.id, env);
 
       return jsonResponse({ success: true });
@@ -641,7 +896,22 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const body: any = await request.json();
       const { email, recoveryKey, newPassword } = body;
 
-      const user = await db.getUserByEmail(email, env);
+      const rate = limitCodeAttempt(clientIp, typeof email === 'string' ? email : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      if (!isValidEmail(email) || typeof recoveryKey !== 'string' || recoveryKey.length === 0) {
+        return jsonResponse({ error: 'Invalid recovery key' }, 400);
+      }
+
+      const passwordCheck = validatePassword(newPassword);
+      if (!passwordCheck.ok) {
+        return jsonResponse({ error: passwordCheck.error }, 400);
+      }
+
+      let user = await db.getUserByEmail(String(email).trim(), env);
+      if (!user) user = await db.getUserByEmail(normalizeEmail(email), env);
       if (!user || !user.recoveryKey) {
         return jsonResponse({ error: 'Invalid recovery key' }, 400);
       }
@@ -651,6 +921,8 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await db.updateUser(user.id, { password: hashedPassword, recoveryKey: null }, env);
+      // Invalidate every token that was issued before the reset.
+      await db.rotateUserTokenVersion(user.id, env);
 
       return jsonResponse({ success: true });
     }
@@ -658,6 +930,11 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     if (pathname === '/api/auth/recovery-key/check' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
+
+      const rate = limitGenericRequest(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
 
       const user = await db.getUserById(auth.user.uid, env);
       if (!user) return statusResponse(404);
@@ -668,9 +945,16 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
+      const rate = limitCodeAttempt(clientIp, auth.user.email);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const key = generateRecoveryKey();
       const hashedKey = await bcrypt.hash(key, 10);
       await db.updateUser(auth.user.uid, { recoveryKey: hashedKey }, env);
+      // The old recovery key is dead - invalidate the tokens issued with it.
+      await db.rotateUserTokenVersion(auth.user.uid, env);
       return jsonResponse({ key });
     }
 
@@ -771,8 +1055,23 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const { status, actualTime, actualCost } = body;
 
       const wish = await db.getWishById(wishId, env);
-      if (wish && status === 'fulfilled' && wish.creatorId !== auth.user.uid) {
+      if (!wish) return jsonResponse({ error: 'Wish not found' }, 404);
+
+      // Only the couple may touch a wish at all (the partner is the fulfiller
+      // and marks the wish as in progress).
+      const currentUser = await db.getUserById(auth.user.uid, env);
+      const partnerId = currentUser?.partnerId ? String(currentUser.partnerId) : null;
+      if (!canViewWish(wish, auth.user.uid, partnerId)) {
+        return jsonResponse({ error: 'Not authorized' }, 403);
+      }
+
+      // Marking a wish as fulfilled stays reserved for its creator.
+      if (status === 'fulfilled' && !canModifyWish(wish, auth.user.uid)) {
         return jsonResponse({ error: 'Only creator can mark as fulfilled' }, 403);
+      }
+
+      if (!WISH_STATUSES.includes(status)) {
+        return jsonResponse({ error: 'Invalid status' }, 400);
       }
 
       await db.updateWishStatus(wishId, { status, actualTime, actualCost }, env);
@@ -786,11 +1085,17 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
       const wishId = decodeURIComponent(wishLogsMatch[1]);
+      const currentUser = await db.getUserById(auth.user.uid, env);
+      const partnerId = currentUser?.partnerId ? String(currentUser.partnerId) : null;
 
       if (method === 'GET') {
         const wish = await db.getWishById(wishId, env);
-        const wishStatus = wish?.status;
+        if (!wish) return jsonResponse({ error: 'Wish not found' }, 404);
+        if (!canViewWishLogs(wish, auth.user.uid, partnerId)) {
+          return jsonResponse({ error: 'Not authorized' }, 403);
+        }
 
+        const wishStatus = wish.status;
         const logs = await db.getLogsByWishId(wishId, env);
         const maskedLogs = logs.map((log: any) => {
           if (!log.isPublic && log.authorId !== auth.user.uid && wishStatus !== 'fulfilled') {
@@ -808,6 +1113,19 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (method === 'POST') {
         const body: any = await request.json();
         const { type, content } = body;
+
+        const wish = await db.getWishById(wishId, env);
+        if (!wish) return jsonResponse({ error: 'Wish not found' }, 404);
+        if (!canViewWishLogs(wish, auth.user.uid, partnerId)) {
+          return jsonResponse({ error: 'Not authorized' }, 403);
+        }
+
+        if (!LOG_TYPES.includes(type)) {
+          return jsonResponse({ error: 'Invalid log type' }, 400);
+        }
+        if (typeof content !== 'string' || content.trim() === '') {
+          return jsonResponse({ error: 'Log content is required' }, 400);
+        }
 
         const id = uuidv4();
         await db.createLog(
@@ -831,17 +1149,22 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
       const wishId = decodeURIComponent(wishIdMatch[1]);
+      const currentUser = await db.getUserById(auth.user.uid, env);
+      const partnerId = currentUser?.partnerId ? String(currentUser.partnerId) : null;
 
       if (method === 'GET') {
         const wish = await db.getWishById(wishId, env);
         if (!wish) return jsonResponse({ error: 'Wish not found' }, 404);
+        if (!canViewWish(wish, auth.user.uid, partnerId)) {
+          return jsonResponse({ error: 'Not authorized' }, 403);
+        }
         return jsonResponse(wish);
       }
 
       if (method === 'DELETE') {
         const wish = await db.getWishById(wishId, env);
         if (!wish) return jsonResponse({ error: 'Wish not found' }, 404);
-        if (wish.creatorId !== auth.user.uid) {
+        if (!canModifyWish(wish, auth.user.uid)) {
           return jsonResponse({ error: 'Only the creator can delete this wish' }, 403);
         }
         await db.deleteWish(wishId, env);
@@ -852,38 +1175,85 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     // USERS ROUTES (/api/users/*)
     // =========================================================================
+    // -------------------------------------------------------------------------
+    // PAIRING (consent based handshake - the code is the consent artifact)
+    // -------------------------------------------------------------------------
+    // The legacy `POST /api/users/pair` (body: { partnerUid }) is gone: it let
+    // anybody who learned a user id unilaterally hijack that account's
+    // pairing, and therefore its wishes, logs and secrets.
     if (pathname === '/api/users/pair' && method === 'POST') {
+      return jsonResponse(
+        {
+          error:
+            'This endpoint was removed. Use POST /api/users/pair/request to generate a pairing code and POST /api/users/pair/accept to accept your partner\'s code.',
+        },
+        410
+      );
+    }
+
+    if (pathname === '/api/users/pair/request' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
+      const rate = limitPairAttempt(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      const result = await handlePairRequest(auth.user.uid, env);
+      return jsonResponse(result.body, result.status);
+    }
+
+    if (pathname === '/api/users/pair/accept' && method === 'POST') {
+      const auth = await authenticateRequest(request, env);
+      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+
+      const rate = limitPairAttempt(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const body: any = await request.json();
-      const { partnerUid } = body;
-      const myUid = auth.user.uid;
-
-      if (myUid === partnerUid) {
-        return jsonResponse({ error: 'Cannot pair with yourself' }, 400);
+      const { code } = body;
+      if (typeof code !== 'string' || code.trim() === '') {
+        return jsonResponse({ error: 'Pairing code is required' }, 400);
       }
 
-      const partner = await db.getUserById(partnerUid, env);
-      if (!partner) {
-        return jsonResponse({ error: 'Partner ID not found' }, 404);
-      }
+      const result = await handlePairAccept(auth.user.uid, code, env);
+      return jsonResponse(result.body, result.status);
+    }
 
-      await db.updateUser(myUid, { partnerId: partnerUid }, env);
-      await db.updateUser(partnerUid, { partnerId: myUid }, env);
+    if (pathname === '/api/users/pair/cancel' && method === 'POST') {
+      const auth = await authenticateRequest(request, env);
+      if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
-      return jsonResponse({ success: true, partnerId: partnerUid });
+      const result = await handlePairCancel(auth.user.uid, env);
+      return jsonResponse(result.body, result.status);
     }
 
     if (pathname === '/api/users/export' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
-      const zipBytes = await buildBackupZipBuffer(auth.user.uid, env);
+      const rate = limitGenericRequest(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      let zipBytes: Uint8Array;
+      try {
+        zipBytes = await buildBackupZipBuffer(auth.user.uid, env);
+      } catch (error: any) {
+        if (error instanceof MissingConfigError) {
+          return jsonResponse({ error: 'Backup service is not configured' }, 500);
+        }
+        throw error;
+      }
+
       return new Response(zipBytes, {
         status: 200,
         headers: {
-          ...CORS_HEADERS,
+          ...corsHeaders,
           'Content-Type': 'application/zip',
           'Content-Disposition': `attachment; filename="backup_${Date.now()}.zip"`,
         },
@@ -1039,40 +1409,43 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return statusResponse(auth.errorStatus);
 
+      const rate = limitUploadAttempt(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+
       const formData = await request.formData();
       const file = formData.get('file') as File | null;
       if (!file) {
         return jsonResponse({ error: 'No file uploaded' }, 400);
       }
 
-      let username = 'user';
-      try {
-        const user = await db.getUserById(auth.user.uid, env);
-        if (user?.nickname) {
-          username = user.nickname.replace(/[^\u4e00-\u9fa5a-zA-Z0-9_]/g, '_');
-        }
-      } catch {
-        // fallback to 'user'
+      if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
+        return jsonResponse({ error: 'File is too large (max 25 MB).' }, 413);
       }
 
-      const originalName = file.name || 'upload.bin';
-      const dotIdx = originalName.lastIndexOf('.');
-      const ext = dotIdx >= 0 ? originalName.slice(dotIdx) : '';
-      const key = `${username}_${Date.now()}${ext}`;
+      const sanitized = sanitizeUpload({
+        name: file.name,
+        contentType: file.type,
+        size: file.size,
+      });
+      if (!sanitized.ok) {
+        return jsonResponse({ error: sanitized.error }, 400);
+      }
+
+      // Random key: the nickname must never influence the storage path.
+      const key = `${crypto.randomUUID()}${sanitized.extension}`;
 
       const ab = await file.arrayBuffer();
-      const urlResult = await uploadToR2(
-        env,
-        key,
-        new Uint8Array(ab),
-        file.type || guessContentType(key)
-      );
+      const urlResult = await uploadToR2(env, key, new Uint8Array(ab), sanitized.contentType);
 
       return jsonResponse({ url: urlResult });
     }
 
     return jsonResponse({ error: 'Not found' }, 404);
   } catch (error: any) {
-    return jsonResponse({ error: error?.message || 'Internal server error' }, 500);
+    // Never leak internal details (SQL, stack traces, file paths) to clients.
+    console.error('[worker] unhandled error:', error);
+    return jsonResponse({ error: 'Internal server error' }, 500);
   }
 }

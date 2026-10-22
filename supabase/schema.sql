@@ -1,4 +1,10 @@
 -- PostgreSQL / Supabase Schema for OurWish (Couple Wish)
+--
+-- This file is the source of truth for the database schema. New installations
+-- should run it in full (it is idempotent) so that every table, constraint and
+-- index below exists. Existing installations only need to apply the ALTER /
+-- CREATE statements of the features they are missing (e.g. section 6 for the
+-- consent based pairing handshake and section 7 for the JWT token version).
 
 -- 1. Users table
 CREATE TABLE IF NOT EXISTS users (
@@ -74,6 +80,27 @@ CREATE INDEX IF NOT EXISTS idx_secrets_author_id ON secrets("authorId");
 CREATE INDEX IF NOT EXISTS idx_secrets_target_id ON secrets("targetId");
 CREATE INDEX IF NOT EXISTS idx_password_reset_requests_user_id ON password_reset_requests("userId");
 CREATE INDEX IF NOT EXISTS idx_password_reset_requests_partner_id ON password_reset_requests("partnerId");
+
+-- 6. Pairing Requests table (consent-based pairing handshake)
+CREATE TABLE IF NOT EXISTS pairing_requests (
+  id VARCHAR(255) PRIMARY KEY,
+  "requesterId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  "codeHash" VARCHAR(255) NOT NULL,
+  status VARCHAR(50) CHECK (status IN ('pending', 'accepted', 'cancelled')) DEFAULT 'pending',
+  "expiresAt" TIMESTAMPTZ NOT NULL,
+  "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_requests_requester_id ON pairing_requests("requesterId");
+CREATE INDEX IF NOT EXISTS idx_pairing_requests_code_hash ON pairing_requests("codeHash");
+
+-- 7. Token version (invalidates issued JWTs on password change / reset)
+--
+-- The value is a random nonce (32 hex characters) that is copied into every
+-- issued JWT (as the `tv` claim). Changing it (rotating it) invalidates all
+-- tokens that were issued before the rotation, so a stolen JWT stops working
+-- as soon as the owner changes their password, resets it or regenerates the
+-- recovery key.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS "tokenVersion" VARCHAR(64) DEFAULT NULL;
 
 -- Trigger function to automatically update "updatedAt"
 CREATE OR REPLACE FUNCTION update_updated_at_column()

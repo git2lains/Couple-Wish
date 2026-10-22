@@ -6,10 +6,16 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   server: {
     androidScheme: 'https',
-    cleartext: true,
+    // Cleartext HTTP is disabled on purpose: every API request carries the
+    // JWT bearer token and the couples' private wishes, memories and secrets.
+    // Plaintext traffic could be read or modified by anyone on the network
+    // (coffee shop Wi-Fi, hostile ISP, malicious router), so the backend MUST
+    // be served over HTTPS.
+    cleartext: false,
   },
   android: {
-    allowMixedContent: true,
+    // Mixed content (HTTPS page loading HTTP resources) is blocked as well.
+    allowMixedContent: false,
   },
 };
 

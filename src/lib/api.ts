@@ -42,6 +42,8 @@ export function resolveMediaUrl(url?: string): string {
 
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers || {});
+  // Informational only. This header is fully client controlled and must NEVER
+  // be used by the server for authorization or for skipping the CAPTCHA.
   headers.set("X-Client-Platform", isMobilePlatform() ? "mobile" : "web");
 
   return fetch(apiUrl(path), {

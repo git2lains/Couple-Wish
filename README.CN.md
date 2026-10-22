@@ -93,8 +93,16 @@
 | `R2_BUCKET_NAME` | 必填* | Cloudflare R2 存储桶名称（桶名自选） |
 | `R2_BUCKET_PATH` | 可选 | 桶内存储路径（对象前缀），例如 `media` 表示存放在 `media/<文件>`；留空则存放于桶根目录 |
 | `R2_PUBLIC_URL` | 可选 | R2 存储桶公开访问域名（若留空，媒体文件将通过内置的 `/uploads/*` Cloudflare Function 提供访问） |
-| `JWT_SECRET` | 必填 | JWT 身份认证签名加密密钥（请设置高强度随机字符串） |
-| `BACKUP_PASSWORD` | 必填 | 数据备份导出与导入 ZIP 包的加密/解密密码 |
+| `JWT_SECRET` | 必填 | JWT 身份认证签名加密密钥（至少 32 个字符，例如 `openssl rand -base64 48`）；未配置真实值时服务将拒绝启动 |
+| `BACKUP_PASSWORD` | 必填 | 数据备份导出与导入 ZIP 包的加密/解密密码；缺失时导出/导入接口将直接失败（不降级为默认密码） |
+| `ALLOWED_ORIGINS` | 可选 | 允许调用 API 的浏览器来源列表，以英文逗号分隔（原生 App 来源 `capacitor://localhost` / `https://localhost` 始终放行）；留空表示仅允许同源请求 |
+| `JWT_TTL_SECONDS` | 可选 | 签发的 JWT 有效期（秒），默认 `604800`（7 天） |
+| `RATE_LIMIT_WINDOW_MS` | 可选 | 全局限流窗口（毫秒），各接口已有独立的默认值 |
+| `RATE_LIMIT_MAX` | 可选 | 全局限流每个窗口的最大请求数，各接口已有独立的默认值 |
+| `BACKUP_KDF_ITERATIONS` | 可选 | 备份加密的 PBKDF2 迭代次数，默认 `600000`，最低 `210000` |
+| `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | 可选 | 为 `true`（默认）时，原生 App 来源的请求可豁免 Turnstile 人机验证；设为 `false` 则所有请求都必须通过验证码 |
+| `ALLOW_LEGACY_BACKUP_IMPORT` | 可选 | 默认为 `false`：拒绝没有认证 manifest 的历史备份包；设为 `true` 可重新启用旧版导入路径 |
+| `TRUST_PROXY` | 可选 | 默认为 `false`。仅当应用确实部署在会重写 `X-Forwarded-For` / `CF-Connecting-IP` 的反向代理之后时才设为 `true` |
 | `VITE_TURNSTILE_SITE_KEY` | 可选 | Cloudflare Turnstile 站点密钥（Web 端访问时启用；移动端 App 访问时自动禁用） |
 | `TURNSTILE_SECRET_KEY` | 可选 | Cloudflare Turnstile 服务端密钥（后端校验 Web 请求时使用） |
 | `VITE_API_BASE_URL` | 可选 | 移动端独立 APK 构建时连接的后端 API 域名（例如 `https://couple-wish.pages.dev`） |
@@ -155,6 +163,37 @@ npx cap sync android
 cd android && ./gradlew assembleDebug
 # 产物：android/app/build/outputs/apk/debug/app-debug.apk
 ```
+
+## 安全说明
+
+### 必填密钥
+
+| 变量名 | 规则 |
+| :--- | :--- |
+| `JWT_SECRET` | **必填**，至少 32 个字符，可使用 `openssl rand -base64 48` 生成。若仍使用历史内置默认值 `supersecret_jwt_key_here`，服务将拒绝运行——公开的签名密钥意味着任何人都能伪造任意账号的令牌。 |
+| `BACKUP_PASSWORD` | **必填**。缺失时备份导出/导入接口会直接失败（HTTP 500），绝不会用公开已知的密码去"加密"备份包。 |
+
+### 可选配置
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `ALLOWED_ORIGINS` | *(空)* | 允许调用 API 的浏览器来源列表，以英文逗号分隔，例如 `https://couple-wish.pages.dev`；原生 App 来源（`capacitor://localhost`、`https://localhost`）始终放行。留空表示仅允许同源请求。 |
+| `JWT_TTL_SECONDS` | `604800` | 签发令牌的有效期（7 天）。 |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | 各接口默认值 | 限流器的全局覆盖项。各接口已有独立默认额度（登录/注册 15 分钟 10 次、重置码 15 分钟 5 次、配对 15 分钟 20 次、上传 1 分钟 30 次、普通接口流量 1 分钟 120 次）。 |
+| `BACKUP_KDF_ITERATIONS` | `600000` | 备份密钥的 PBKDF2-HMAC-SHA256 迭代次数，最低 `210000`。 |
+| `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | `true` | 为 `true` 时，原生 App 来源的请求跳过 Turnstile 人机验证；设为 `false` 则所有请求都必须通过验证码。 |
+| `ALLOW_LEGACY_BACKUP_IMPORT` | `false` | 为 `true` 时，允许导入没有认证 manifest 的历史备份包。保持 `false` 可确保只接受通过认证的备份包。 |
+| `TRUST_PROXY` | `false` | 仅在应用位于会重写转发来源头的反向代理之后时才开启，否则客户端可伪造 IP 绕过限流。 |
+
+### 传输、备份与防滥用
+
+- Android 端已禁用明文流量（`android:usesCleartextTraffic="false"`、`res/xml/network_security_config.xml`、Capacitor 的 `server.cleartext: false` 与 `android.allowMixedContent: false`），并通过 `android:allowBackup="false"` 禁止 `adb backup` 导出应用私有数据。**因此后端必须以 HTTPS 方式提供服务。**
+- 导出的备份使用 AES-256-GCM 加密，密钥由 `BACKUP_PASSWORD` 经 PBKDF2-HMAC-SHA256（默认 600,000 次迭代）派生；备份包内的 manifest（KDF 参数与各条目 IV）带有 HMAC-SHA256 认证标签，被篡改的备份会在导入时被直接拒绝，而不会被信任。
+- 认证接口（登录、注册、密码找回）已启用限流，用于缓解撞库与暴力破解。
+- 两人绑定需要显式的**同意握手**：一方生成有效期 15 分钟的配对码并线下分享，只有持有该配对码的一方才能接受。旧的 `POST /api/users/pair`（接受原始用户 ID）已被移除——它让任何知道用户 ID 的人都能劫持该账号的配对关系。
+- 每个签发的 JWT 都带有 token 版本随机数。修改密码（或重置恢复码）会轮换该随机数，从而使此前签发的所有令牌立即失效。
+- API 仅对白名单来源返回 `Access-Control-Allow-Origin` 响应头（`ALLOWED_ORIGINS` 加上原生 App 来源），绝不会返回 `*`，因为接口使用 `Authorization: Bearer` 认证。
+- 上传仅允许图片/视频白名单类型、大小上限 25 MB，并以随机 key 存储；文件扩展名与响应 Content-Type 均由 MIME 白名单推导，绝不采信客户端提交的文件名。
 
 ## 本地开发
 

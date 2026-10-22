@@ -7,10 +7,17 @@
  * The produced tokens are byte-compatible with `jsonwebtoken` HS256 output.
  */
 
+import {
+  DEFAULT_JWT_TTL_SECONDS,
+  JWT_AUDIENCE,
+  JWT_ISSUER,
+  randomBytes,
+} from './security/auth-utils';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export const DEFAULT_JWT_TTL_SECONDS = 7 * 24 * 60 * 60;
+export { DEFAULT_JWT_TTL_SECONDS };
 
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = '';
@@ -30,6 +37,14 @@ function base64UrlDecode(value: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
@@ -54,8 +69,13 @@ export async function signJwt(
   const header = { alg: 'HS256', typ: 'JWT' };
   const issuedAt = Math.floor(Date.now() / 1000);
 
+  // `iss`, `aud`, `jti` and the time claims are always overwritten by this
+  // implementation so a caller cannot smuggle in its own values.
   const body = {
     ...payload,
+    iss: JWT_ISSUER,
+    aud: JWT_AUDIENCE,
+    jti: toHex(randomBytes(16)),
     iat: issuedAt,
     exp: issuedAt + expiresInSeconds,
   };
@@ -82,6 +102,30 @@ export async function verifyJwt(token: string, secret: string): Promise<any> {
     throw new Error('Invalid token');
   }
 
+  let header: any;
+  let payload: any;
+  try {
+    header = JSON.parse(decoder.decode(base64UrlDecode(parts[0])));
+    payload = JSON.parse(decoder.decode(base64UrlDecode(parts[1])));
+  } catch {
+    throw new Error('Invalid token');
+  }
+
+  if (!header || typeof header !== 'object' || Array.isArray(header)) {
+    throw new Error('Invalid token header');
+  }
+
+  // Pin the algorithm: never trust the header to pick the verification
+  // method (rejects `none`, `RS256`, ...).
+  if (header.alg !== 'HS256') {
+    throw new Error('Invalid token algorithm');
+  }
+  if (header.typ !== undefined && header.typ !== null) {
+    if (typeof header.typ !== 'string' || header.typ.toUpperCase() !== 'JWT') {
+      throw new Error('Invalid token type');
+    }
+  }
+
   const key = await importHmacKey(secret);
   const signature = base64UrlDecode(parts[2]);
 
@@ -96,10 +140,44 @@ export async function verifyJwt(token: string, secret: string): Promise<any> {
     throw new Error('Invalid token signature');
   }
 
-  const payload = JSON.parse(decoder.decode(base64UrlDecode(parts[1])));
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid token payload');
+  }
 
-  if (payload.exp && Math.floor(Date.now() / 1000) >= payload.exp) {
+  // The application identifies users by `uid`; a token without it is useless
+  // and must never be accepted.
+  if (typeof payload.uid !== 'string' || payload.uid.trim() === '') {
+    throw new Error('Invalid token payload');
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    throw new Error('Invalid token expiration');
+  }
+  if (now >= payload.exp) {
     throw new Error('Token expired');
+  }
+
+  if (payload.nbf !== undefined && payload.nbf !== null) {
+    if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf)) {
+      throw new Error('Invalid token not-before');
+    }
+    if (now < payload.nbf) {
+      throw new Error('Token not active yet');
+    }
+  }
+
+  if (payload.iss !== JWT_ISSUER) {
+    throw new Error('Invalid token issuer');
+  }
+
+  const audience = payload.aud;
+  const audienceMatches =
+    audience === JWT_AUDIENCE ||
+    (Array.isArray(audience) && audience.indexOf(JWT_AUDIENCE) !== -1);
+  if (!audienceMatches) {
+    throw new Error('Invalid token audience');
   }
 
   return payload;

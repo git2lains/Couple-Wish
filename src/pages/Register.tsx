@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch } from "../lib/api";
-import { isMobilePlatform, shouldEnableTurnstile } from "../lib/platform";
+import { shouldShowTurnstileWidget } from "../lib/platform";
+import { getPasswordProblem } from "../lib/password";
 
 export default function Register() {
   const [email, setEmail] = useState("");
@@ -18,7 +19,7 @@ export default function Register() {
   const { t } = useTranslation();
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  const turnstileEnabled = shouldEnableTurnstile();
+  const showTurnstileWidget = shouldShowTurnstileWidget();
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -27,7 +28,13 @@ export default function Register() {
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    
+
+    const problem = getPasswordProblem(password);
+    if (problem) {
+      setError(t(problem === "too_short" ? "password_too_short" : "password_too_long"));
+      return;
+    }
+
     try {
       const res = await apiFetch('/api/auth/register', {
         method: 'POST',
@@ -36,8 +43,9 @@ export default function Register() {
           email,
           password,
           nickname,
-          turnstileToken: turnstileEnabled ? turnstileToken : undefined,
-          isMobile: isMobilePlatform(),
+          // Only defined when the widget actually rendered; the server
+          // decides whether a missing token is acceptable.
+          turnstileToken,
         })
       });
       const data = await res.json();
@@ -93,7 +101,8 @@ export default function Register() {
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
+              maxLength={72}
               autoComplete="new-password"
               className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
               value={password}
@@ -101,7 +110,7 @@ export default function Register() {
             />
           </div>
 
-          {turnstileEnabled && siteKey && (
+          {showTurnstileWidget && siteKey && (
             <div className="flex justify-center mt-2 overflow-x-auto">
               <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
             </div>
@@ -109,7 +118,7 @@ export default function Register() {
 
           <button
             type="submit"
-            disabled={turnstileEnabled && !turnstileToken}
+            disabled={showTurnstileWidget && !turnstileToken}
             className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
           >
             {t("sign_up")}

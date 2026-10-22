@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch } from "../lib/api";
-import { isMobilePlatform, shouldEnableTurnstile } from "../lib/platform";
+import { shouldShowTurnstileWidget } from "../lib/platform";
+import { getPasswordProblem } from "../lib/password";
 
 export default function ForgotPassword() {
   const { t } = useTranslation();
@@ -24,7 +25,7 @@ export default function ForgotPassword() {
   const [success, setSuccess] = useState("");
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
-  const turnstileEnabled = shouldEnableTurnstile();
+  const showTurnstileWidget = shouldShowTurnstileWidget();
 
   const handlePartnerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,8 +37,9 @@ export default function ForgotPassword() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email,
-          turnstileToken: turnstileEnabled ? turnstileToken : undefined,
-          isMobile: isMobilePlatform(),
+          // Only defined when the widget actually rendered; the server
+          // decides whether a missing token is acceptable.
+          turnstileToken,
         })
       });
       const data = await res.json();
@@ -57,6 +59,10 @@ export default function ForgotPassword() {
     setError("");
     if (newPassword !== confirmPassword) {
       return setError(t("passwords_dont_match") || "Passwords do not match");
+    }
+    const problem = getPasswordProblem(newPassword);
+    if (problem) {
+      return setError(t(problem === "too_short" ? "password_too_short" : "password_too_long"));
     }
     try {
       const res = await apiFetch('/api/auth/forgot-password/reset-with-code', {
@@ -80,6 +86,10 @@ export default function ForgotPassword() {
     setError("");
     if (newPassword !== confirmPassword) {
       return setError(t("passwords_dont_match") || "Passwords do not match");
+    }
+    const problem = getPasswordProblem(newPassword);
+    if (problem) {
+      return setError(t(problem === "too_short" ? "password_too_short" : "password_too_long"));
     }
     try {
       const res = await apiFetch('/api/auth/forgot-password/reset-with-key', {
@@ -129,7 +139,7 @@ export default function ForgotPassword() {
               />
             </div>
             
-            {turnstileEnabled && siteKey && (
+            {showTurnstileWidget && siteKey && (
               <div className="flex justify-center mt-2 overflow-x-auto">
                 <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
               </div>
@@ -137,7 +147,7 @@ export default function ForgotPassword() {
 
             <button
               type="submit"
-              disabled={turnstileEnabled && !turnstileToken}
+              disabled={showTurnstileWidget && !turnstileToken}
               className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
             >
               {t("request_partner_help")}
@@ -162,6 +172,9 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -172,6 +185,9 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -215,6 +231,9 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -225,6 +244,9 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
+                minLength={8}
+                maxLength={72}
+                autoComplete="new-password"
                 className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
