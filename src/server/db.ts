@@ -135,10 +135,15 @@ const supabaseCache = new Map<string, SupabaseClient>();
 
 export function getSupabase(env?: any): SupabaseClient | null {
   const supabaseUrl = getEnvVar(env, 'SUPABASE_URL') || getEnvVar(env, 'VITE_SUPABASE_URL');
+  // `SUPABASE_SECRET_KEY` (sb_secret_...) is the new name for the legacy
+  // `service_role` key. `SUPABASE_ANON_KEY` / `SUPABASE_PUBLISHABLE_KEY` are
+  // the read-only counterparts.
   const supabaseKey =
+    getEnvVar(env, 'SUPABASE_SECRET_KEY') ||
     getEnvVar(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
     getEnvVar(env, 'SUPABASE_KEY') ||
     getEnvVar(env, 'SUPABASE_ANON_KEY') ||
+    getEnvVar(env, 'SUPABASE_PUBLISHABLE_KEY') ||
     getEnvVar(env, 'VITE_SUPABASE_ANON_KEY');
 
   if (!supabaseUrl || !supabaseKey) {

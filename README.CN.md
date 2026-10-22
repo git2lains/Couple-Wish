@@ -39,7 +39,8 @@
 3. 将本仓库中的 `supabase/schema.sql` 文件内容完整复制到 SQL Editor 中，点击 **Run** 执行。该脚本会自动创建 `users`、`wishes`、`fulfillment_logs`、`secrets`、`password_reset_requests` 等数据表、外键索引以及 `updatedAt` 自动更新时间触发器。
 4. 进入 **Project Settings -> API**，获取以下信息：
    - **Project URL**（对应 `SUPABASE_URL`）
-   - **Project API keys -> `service_role` secret**（对应 `SUPABASE_SERVICE_ROLE_KEY`）
+   - **Project API keys -> `Secret key`**（`sb_secret_...`，对应 `SUPABASE_SECRET_KEY`）。
+     新版 Supabase 已用 `sb_secret_` 密钥取代旧的 `service_role` JWT；两者均可直接粘贴到 `SUPABASE_SECRET_KEY`，旧 key 也可填入 `SUPABASE_SERVICE_ROLE_KEY`。
    - *(可选)* 如需使用直连 PostgreSQL 模式，可在 **Project Settings -> Database** 中获取连接串（对应 `DATABASE_URL`）。
 
 ### 第二步：配置 Cloudflare R2 对象存储
@@ -66,7 +67,8 @@
 | 变量名 | 是否必填 | 说明 |
 | :--- | :---: | :--- |
 | `SUPABASE_URL` | 必填 | Supabase 项目 URL（例如 `https://xyzcompany.supabase.co`） |
-| `SUPABASE_SERVICE_ROLE_KEY` | 必填 | Supabase `service_role` 密钥（或使用 `SUPABASE_KEY`） |
+| `SUPABASE_SECRET_KEY` | 必填 | Supabase Secret Key（`sb_secret_...`，即新版 service_role；旧 `service_role` JWT 亦可粘贴于此） |
+| `SUPABASE_SERVICE_ROLE_KEY` | 可选 | 旧版 `service_role` JWT 的变量名（与上一项二选一即可） |
 | `DATABASE_URL` | 可选 | PostgreSQL 数据库直连连接串（若不使用 Supabase HTTP API 时配置） |
 | `R2_ACCOUNT_ID` | 必填* | Cloudflare 账户 ID（若未配置原生 `R2_BUCKET` 绑定则必填） |
 | `R2_ACCESS_KEY_ID` | 必填* | Cloudflare R2 S3 API Access Key ID |

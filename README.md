@@ -39,7 +39,7 @@ This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, e
 3. Copy the entire contents of `supabase/schema.sql` from this repository into the SQL Editor and click **Run**. This creates the required PostgreSQL tables (`users`, `wishes`, `fulfillment_logs`, `secrets`, `password_reset_requests`), foreign-key indexes, and the `updatedAt` auto-update trigger.
 4. Navigate to **Project Settings -> API** and copy:
    - **Project URL** (`SUPABASE_URL`)
-   - **Project API keys -> `service_role` secret** (`SUPABASE_SERVICE_ROLE_KEY`)
+   - **Project API keys -> `Secret key`** (`sb_secret_...`, for `SUPABASE_SECRET_KEY`). Newer Supabase projects replaced the legacy `service_role` JWT with the `sb_secret_` key — either value can be pasted into `SUPABASE_SECRET_KEY`, and the legacy JWT can still be supplied via `SUPABASE_SERVICE_ROLE_KEY`.
    - *(Optional)* If you prefer direct PostgreSQL connections, copy your connection string from **Project Settings -> Database** (`DATABASE_URL`).
 
 ### Step 2: Configure Cloudflare R2 Object Storage
@@ -66,7 +66,8 @@ Configure the following variables in your Cloudflare Pages project under **Setti
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `SUPABASE_URL` | Yes | Supabase project URL (e.g., `https://xyzcompany.supabase.co`) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase `service_role` secret key (or `SUPABASE_KEY`) |
+| `SUPABASE_SECRET_KEY` | Yes | Supabase Secret Key (`sb_secret_...`, the new name for `service_role`; a legacy `service_role` JWT also works here) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Optional | Variable name for the legacy `service_role` JWT (use either this or the row above) |
 | `DATABASE_URL` | Optional | Direct PostgreSQL connection string if not using the Supabase HTTP API |
 | `R2_ACCOUNT_ID` | Yes* | Cloudflare Account ID (required if not using native `R2_BUCKET` binding) |
 | `R2_ACCESS_KEY_ID` | Yes* | Cloudflare R2 S3 API Access Key ID |
