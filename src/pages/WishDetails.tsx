@@ -6,6 +6,7 @@ import { format } from "date-fns";
 import { Image as ImageIcon, MessageCircle, AlertCircle, Video, ArrowLeft, Trash2 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useTranslation } from "react-i18next";
+import { apiFetch, resolveMediaUrl } from "../lib/api";
 
 export default function WishDetails() {
   const { id } = useParams<{ id: string }>();
@@ -22,8 +23,8 @@ export default function WishDetails() {
   const [logText, setLogText] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
-  const [actualTime, setActualTime] = useState<number | "">("");
-  const [actualCost, setActualCost] = useState<number | "">("");
+  const [actualTime, setActualTime] = useState<string>("");
+  const [actualCost, setActualCost] = useState<string>("");
 
   useEffect(() => {
     if (!id || !appUser || !token) return;
@@ -31,7 +32,7 @@ export default function WishDetails() {
     let mounted = true;
     const fetchWishData = async () => {
       try {
-        const resWish = await fetch(`/api/wishes/${id}`, {
+        const resWish = await apiFetch(`/api/wishes/${id}`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (resWish.ok) {
@@ -41,7 +42,7 @@ export default function WishDetails() {
           if (mounted) navigate("/");
         }
 
-        const resLogs = await fetch(`/api/wishes/${id}/logs`, {
+        const resLogs = await apiFetch(`/api/wishes/${id}/logs`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (resLogs.ok) {
@@ -86,7 +87,7 @@ export default function WishDetails() {
     if (!confirmed) return;
     
     try {
-      await fetch(`/api/wishes/${id}`, {
+      await apiFetch(`/api/wishes/${id}`, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${token}`
@@ -112,7 +113,7 @@ export default function WishDetails() {
         payload.actualTime = actualTime !== "" ? Number(actualTime) : (wish.estimatedTime || 0);
         payload.actualCost = actualCost !== "" ? Number(actualCost) : (wish.estimatedCost || 0);
       }
-      await fetch(`/api/wishes/${id}/status`, {
+      await apiFetch(`/api/wishes/${id}/status`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -143,7 +144,7 @@ export default function WishDetails() {
           actualTime: actualTime !== "" ? Number(actualTime) : undefined,
           actualCost: actualCost !== "" ? Number(actualCost) : undefined
         });
-      const res = await fetch(`/api/wishes/${id}/status`, {
+      const res = await apiFetch(`/api/wishes/${id}/status`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -170,7 +171,7 @@ export default function WishDetails() {
   const updateLogVisibility = async (logId: string, isPublic: boolean) => {
     if (!token) return;
     try {
-      await fetch(`/api/wishes/logs/${logId}`, {
+      await apiFetch(`/api/wishes/logs/${logId}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -186,7 +187,7 @@ export default function WishDetails() {
 
   const handleCreateLog = async (type: "text" | "image" | "video", content: string) => {
     if (!id || !appUser || !token) return;
-    const res = await fetch(`/api/wishes/${id}/logs`, {
+    const res = await apiFetch(`/api/wishes/${id}/logs`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -235,7 +236,7 @@ export default function WishDetails() {
       const formData = new FormData();
       formData.append("file", file);
 
-      const uploadRes = await fetch("/api/upload", {
+      const uploadRes = await apiFetch("/api/upload", {
         method: "POST",
         headers: {
           "Authorization": `Bearer ${token}`
@@ -396,13 +397,13 @@ export default function WishDetails() {
                   
                   {log.type === "image" && (
                     <div className={cn("rounded-2xl overflow-hidden border", isMine ? "border-brown-800" : "border-sand-200")}>
-                      <img src={log.content} alt="Memory" className="max-w-full h-auto object-cover max-h-64" />
+                      <img src={resolveMediaUrl(log.content)} alt="Memory" className="max-w-full h-auto object-cover max-h-64" />
                     </div>
                   )}
 
                   {log.type === "video" && (
                     <div className={cn("rounded-2xl overflow-hidden border", isMine ? "border-brown-800" : "border-sand-200")}>
-                      <video src={log.content} controls className="max-w-full h-auto max-h-64 bg-black" />
+                      <video src={resolveMediaUrl(log.content)} controls playsInline className="max-w-full h-auto max-h-64 bg-black" />
                     </div>
                   )}
                 </div>

@@ -4,6 +4,8 @@ import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
+import { apiFetch } from "../lib/api";
+import { isMobilePlatform, shouldEnableTurnstile } from "../lib/platform";
 
 export default function Register() {
   const [email, setEmail] = useState("");
@@ -16,6 +18,7 @@ export default function Register() {
   const { t } = useTranslation();
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+  const turnstileEnabled = shouldEnableTurnstile();
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -23,12 +26,19 @@ export default function Register() {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError("");
     
     try {
-      const res = await fetch('/api/auth/register', {
+      const res = await apiFetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, nickname, turnstileToken })
+        body: JSON.stringify({
+          email,
+          password,
+          nickname,
+          turnstileToken: turnstileEnabled ? turnstileToken : undefined,
+          isMobile: isMobilePlatform(),
+        })
       });
       const data = await res.json();
       if (res.ok) {
@@ -43,15 +53,15 @@ export default function Register() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 font-sans relative">
+    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 py-8 pt-safe pb-safe font-sans relative">
       <LanguageToggle />
-      <div className="bg-white p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-sm">
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 bg-tan-500 rounded-full flex items-center justify-center text-white font-serif italic text-3xl mb-4">
+      <div className="bg-white p-6 sm:p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-sm">
+        <div className="flex flex-col items-center mb-6 sm:mb-8">
+          <div className="w-14 h-14 sm:w-16 sm:h-16 bg-tan-500 rounded-full flex items-center justify-center text-white font-serif italic text-2xl sm:text-3xl mb-3 sm:mb-4">
             W
           </div>
           <h1 className="text-2xl font-serif font-bold text-brown-800">{t("create_account")}</h1>
-          <p className="text-sand-700 text-sm mt-2">{t("join")}</p>
+          <p className="text-sand-700 text-sm mt-1.5">{t("join")}</p>
         </div>
 
         {error && <div className="bg-red-50 text-red-600 text-[11px] p-3 rounded-xl mb-4 uppercase tracking-wider font-bold">{error}</div>}
@@ -62,7 +72,8 @@ export default function Register() {
             <input
               type="email"
               required
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+              autoComplete="email"
+              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
@@ -72,7 +83,7 @@ export default function Register() {
             <input
               type="text"
               required
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
             />
@@ -83,22 +94,23 @@ export default function Register() {
               type="password"
               required
               minLength={6}
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+              autoComplete="new-password"
+              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
 
-          {siteKey && (
-            <div className="flex justify-center mt-2">
+          {turnstileEnabled && siteKey && (
+            <div className="flex justify-center mt-2 overflow-x-auto">
               <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
             </div>
           )}
 
           <button
             type="submit"
-            disabled={!!siteKey && !turnstileToken}
-            className="w-full bg-brown-800 hover:bg-brown-900 disabled:opacity-50 text-white font-medium py-3 rounded-xl transition-colors mt-2"
+            disabled={turnstileEnabled && !turnstileToken}
+            className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
           >
             {t("sign_up")}
           </button>

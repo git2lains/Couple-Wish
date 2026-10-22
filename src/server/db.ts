@@ -1,133 +1,1267 @@
-import mysql from 'mysql2/promise';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'ourwish_db',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0
-});
+const COLUMN_MAP: Record<string, string> = {
+  partnerid: 'partnerId',
+  creatorid: 'creatorId',
+  createdat: 'createdAt',
+  updatedat: 'updatedAt',
+  estimatedtime: 'estimatedTime',
+  estimatedcost: 'estimatedCost',
+  actualtime: 'actualTime',
+  actualcost: 'actualCost',
+  wishid: 'wishId',
+  authorid: 'authorId',
+  ispublic: 'isPublic',
+  showinmemories: 'showInMemories',
+  targetid: 'targetId',
+  requirementtime: 'requirementTime',
+  userid: 'userId',
+  expiresat: 'expiresAt',
+  recoverykey: 'recoveryKey',
+  wishstatus: 'wishStatus',
+  wishcreatedat: 'wishCreatedAt',
+  useremail: 'userEmail',
+};
 
-export async function initDb() {
-  const initConnection = await mysql.createConnection({
-    host: process.env.DB_HOST || 'localhost',
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || ''
-  });
+export const CAMEL_COLUMNS = [
+  'partnerId',
+  'creatorId',
+  'createdAt',
+  'updatedAt',
+  'estimatedTime',
+  'estimatedCost',
+  'actualTime',
+  'actualCost',
+  'wishId',
+  'authorId',
+  'isPublic',
+  'showInMemories',
+  'targetId',
+  'requirementTime',
+  'userId',
+  'expiresAt',
+  'recoveryKey',
+  'wishStatus',
+  'wishCreatedAt',
+  'userEmail',
+];
 
-  const dbName = process.env.DB_NAME || 'ourwish_db';
-  await initConnection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\``);
-  await initConnection.end();
+const NUMERIC_COLUMNS = new Set([
+  'estimatedTime',
+  'estimatedCost',
+  'actualTime',
+  'actualCost',
+  'requirementTime',
+]);
 
-  const connection = await pool.getConnection();
+function getEnvVar(env: any, key: string): string | undefined {
+  if (env && typeof env[key] === 'string' && env[key].trim() !== '') {
+    return env[key].trim();
+  }
+  if (
+    typeof process !== 'undefined' &&
+    process.env &&
+    typeof process.env[key] === 'string' &&
+    process.env[key]!.trim() !== ''
+  ) {
+    return process.env[key]!.trim();
+  }
+  return undefined;
+}
 
+export function normalizeRow<T = any>(row: any): T {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) {
+    return row;
+  }
+
+  const normalized: Record<string, any> = {};
+
+  for (const [key, value] of Object.entries(row)) {
+    const mappedKey = COLUMN_MAP[key.toLowerCase()] || key;
+    if (normalized[mappedKey] === undefined || key === mappedKey) {
+      normalized[mappedKey] = value;
+    }
+  }
+
+  for (const numCol of NUMERIC_COLUMNS) {
+    if (numCol in normalized && normalized[numCol] !== null && normalized[numCol] !== undefined) {
+      if (typeof normalized[numCol] === 'string') {
+        const parsed = parseFloat(normalized[numCol]);
+        if (!Number.isNaN(parsed)) {
+          normalized[numCol] = parsed;
+        }
+      }
+    }
+  }
+
+  if ('tags' in normalized) {
+    if (typeof normalized.tags === 'string') {
+      try {
+        normalized.tags = JSON.parse(normalized.tags);
+      } catch {
+        normalized.tags = [];
+      }
+    } else if (normalized.tags == null) {
+      normalized.tags = [];
+    }
+  }
+
+  return normalized as T;
+}
+
+export function normalizeRows<T = any>(rows: any[]): T[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => normalizeRow<T>(r));
+}
+
+function toLowerKeys(obj: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k.toLowerCase()] = v;
+  }
+  return out;
+}
+
+function isColumnError(error: any): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    (typeof error.message === 'string' && /column|schema cache/i.test(error.message))
+  );
+}
+
+const supabaseCache = new Map<string, SupabaseClient>();
+
+export function getSupabase(env?: any): SupabaseClient | null {
+  const supabaseUrl = getEnvVar(env, 'SUPABASE_URL') || getEnvVar(env, 'VITE_SUPABASE_URL');
+  const supabaseKey =
+    getEnvVar(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+    getEnvVar(env, 'SUPABASE_KEY') ||
+    getEnvVar(env, 'SUPABASE_ANON_KEY') ||
+    getEnvVar(env, 'VITE_SUPABASE_ANON_KEY');
+
+  if (!supabaseUrl || !supabaseKey) {
+    return null;
+  }
+
+  const cacheKey = `${supabaseUrl}::${supabaseKey}`;
+  let client = supabaseCache.get(cacheKey);
+  if (!client) {
+    client = createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+    supabaseCache.set(cacheKey, client);
+  }
+  return client;
+}
+
+let defaultPgPool: any = null;
+
+/**
+ * The PostgreSQL driver relies on Node.js TCP sockets (`net`/`tls`) which are
+ * unavailable inside Cloudflare Workers. The driver therefore lives in the
+ * Node-only module `src/server/db-postgres.ts` and registers itself through
+ * `registerPgExecutor()`. Edge runtimes transparently fall back to the
+ * Supabase HTTP API.
+ */
+export interface PgConnection {
+  query(sql: string, params?: any[]): Promise<[any, any]>;
+  beginTransaction(): Promise<void>;
+  commit(): Promise<void>;
+  rollback(): Promise<void>;
+  release(): void;
+}
+
+export interface PgExecutor {
+  query(sql: string, params?: any[]): Promise<[any, any]>;
+  getConnection(): Promise<PgConnection>;
+}
+
+export type PgExecutorFactory = (env?: any) => PgExecutor | Promise<PgExecutor>;
+
+let pgExecutorFactory: PgExecutorFactory | null = null;
+
+export function registerPgExecutor(factory: PgExecutorFactory): void {
+  pgExecutorFactory = factory;
+}
+
+export function hasPgExecutor(): boolean {
+  return pgExecutorFactory !== null;
+}
+
+export async function getPgExecutor(env?: any): Promise<PgExecutor> {
+  if (!pgExecutorFactory) {
+    throw new Error(
+      'PostgreSQL driver unavailable in this runtime. Configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.'
+    );
+  }
+  return await pgExecutorFactory(env);
+}
+
+export const pool = {
+  async query(sql: string, params: any[] = [], env?: any): Promise<[any, any]> {
+    const executor = await getPgExecutor(env);
+    return executor.query(sql, params);
+  },
+
+  async getConnection(env?: any): Promise<PgConnection> {
+    const executor = await getPgExecutor(env);
+    return executor.getConnection();
+  },
+};
+
+// Unified database helper functions supporting Supabase JS client first, with fallback to PostgreSQL pool
+export const db = {
+  async getUserByEmail(email: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase.from('users').select('*').eq('email', email).limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [email], env);
+    return rows[0] || null;
+  },
+
+  async getUserById(id: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase.from('users').select('*').eq('id', id).limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query('SELECT * FROM users WHERE id = ?', [id], env);
+    return rows[0] || null;
+  },
+
+  async getUsersByEmails(emails: string[], env?: any): Promise<any[]> {
+    if (!emails || emails.length === 0) return [];
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase.from('users').select('*').in('email', emails);
+      if (error) throw new Error(error.message);
+      return normalizeRows(data || []);
+    }
+    const placeholders = emails.map(() => '?').join(',');
+    const [rows] = await pool.query(`SELECT * FROM users WHERE email IN (${placeholders})`, emails, env);
+    return rows;
+  },
+
+  async createUser(
+    user: { id: string; email: string; password: string; nickname?: string },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: user.id,
+        email: user.email,
+        password: user.password,
+        nickname: user.nickname || 'User',
+      };
+      const { error } = await supabase.from('users').insert(payload);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query(
+      'INSERT INTO users (id, email, password, nickname) VALUES (?, ?, ?, ?)',
+      [user.id, user.email, user.password, user.nickname || 'User'],
+      env
+    );
+  },
+
+  async updateUser(id: string, fields: Record<string, any>, env?: any): Promise<boolean> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase.from('users').update(fields).eq('id', id).select('id');
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('users')
+          .update(toLowerKeys(fields))
+          .eq('id', id)
+          .select('id');
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return Array.isArray(data) && data.length > 0;
+    }
+    const keys = Object.keys(fields);
+    if (keys.length === 0) return true;
+    const setClause = keys.map((k) => `${k} = ?`).join(', ');
+    const params = [...keys.map((k) => fields[k]), id];
+    const [res] = await pool.query(`UPDATE users SET ${setClause} WHERE id = ?`, params, env);
+    return (res?.affectedRows ?? 0) > 0;
+  },
+
+  async createPasswordResetRequest(
+    reqData: { id: string; userId: string; partnerId: string },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: reqData.id,
+        userId: reqData.userId,
+        partnerId: reqData.partnerId,
+        status: 'pending',
+      };
+      let { error } = await supabase.from('password_reset_requests').insert(payload);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('password_reset_requests').insert(toLowerKeys(payload));
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query(
+      'INSERT INTO password_reset_requests (id, userId, partnerId) VALUES (?, ?, ?)',
+      [reqData.id, reqData.userId, reqData.partnerId],
+      env
+    );
+  },
+
+  async getPendingPasswordResetRequests(
+    partnerId: string,
+    env?: any
+  ): Promise<Array<{ id: string; userEmail: string }>> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data: reqs, error } = await supabase
+        .from('password_reset_requests')
+        .select('*')
+        .eq('partnerId', partnerId)
+        .eq('status', 'pending');
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('password_reset_requests')
+          .select('*')
+          .eq('partnerid', partnerId)
+          .eq('status', 'pending');
+        reqs = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+
+      const normalizedReqs = normalizeRows(reqs || []);
+      if (normalizedReqs.length === 0) return [];
+
+      const userIds = Array.from(new Set(normalizedReqs.map((r) => r.userId).filter(Boolean)));
+      const { data: usersData, error: uErr } = await supabase
+        .from('users')
+        .select('id, email')
+        .in('id', userIds);
+      if (uErr) throw new Error(uErr.message);
+
+      const emailByUserId = new Map<string, string>();
+      for (const u of usersData || []) {
+        emailByUserId.set(u.id, u.email);
+      }
+
+      return normalizedReqs
+        .filter((r) => emailByUserId.has(r.userId))
+        .map((r) => ({
+          id: r.id,
+          userEmail: emailByUserId.get(r.userId)!,
+        }));
+    }
+
+    const [rows] = await pool.query(
+      "SELECT r.id, u.email as userEmail FROM password_reset_requests r JOIN users u ON r.userId = u.id WHERE r.partnerId = ? AND r.status = 'pending'",
+      [partnerId],
+      env
+    );
+    return rows;
+  },
+
+  async approvePasswordResetRequest(
+    params: { requestId: string; partnerId: string; code: string; expiresAt: Date },
+    env?: any
+  ): Promise<boolean> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const updatePayload = {
+        status: 'approved',
+        code: params.code,
+        expiresAt: params.expiresAt.toISOString(),
+      };
+      let { data, error } = await supabase
+        .from('password_reset_requests')
+        .update(updatePayload)
+        .eq('id', params.requestId)
+        .eq('partnerId', params.partnerId)
+        .eq('status', 'pending')
+        .select('id');
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('password_reset_requests')
+          .update(toLowerKeys(updatePayload))
+          .eq('id', params.requestId)
+          .eq('partnerid', params.partnerId)
+          .eq('status', 'pending')
+          .select('id');
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return Array.isArray(data) && data.length > 0;
+    }
+
+    const [res] = await pool.query(
+      "UPDATE password_reset_requests SET status = 'approved', code = ?, expiresAt = ? WHERE id = ? AND partnerId = ? AND status = 'pending'",
+      [params.code, params.expiresAt, params.requestId, params.partnerId],
+      env
+    );
+    return (res?.affectedRows ?? 0) > 0;
+  },
+
+  async getLatestApprovedResetRequest(userId: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('password_reset_requests')
+        .select('*')
+        .eq('userId', userId)
+        .eq('status', 'approved')
+        .order('createdAt', { ascending: false })
+        .limit(1);
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('password_reset_requests')
+          .select('*')
+          .eq('userid', userId)
+          .eq('status', 'approved')
+          .order('createdat', { ascending: false })
+          .limit(1);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+
+    const [rows] = await pool.query(
+      "SELECT id, code, expiresAt FROM password_reset_requests WHERE userId = ? AND status = 'approved' ORDER BY createdAt DESC LIMIT 1",
+      [userId],
+      env
+    );
+    return rows[0] || null;
+  },
+
+  async markResetRequestUsed(id: string, env?: any): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { error } = await supabase
+        .from('password_reset_requests')
+        .update({ status: 'used' })
+        .eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query("UPDATE password_reset_requests SET status = 'used' WHERE id = ?", [id], env);
+  },
+
+  async getWishesForUsers(userIds: string[], env?: any): Promise<any[]> {
+    const validIds = userIds.filter(Boolean);
+    if (validIds.length === 0) return [];
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('wishes')
+        .select('*')
+        .in('creatorId', validIds)
+        .order('createdAt', { ascending: false });
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('wishes')
+          .select('*')
+          .in('creatorid', validIds)
+          .order('createdat', { ascending: false });
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return normalizeRows(data || []);
+    }
+
+    if (validIds.length === 1) {
+      const [rows] = await pool.query(
+        'SELECT * FROM wishes WHERE creatorId = ? ORDER BY createdAt DESC',
+        [validIds[0]],
+        env
+      );
+      return rows;
+    }
+    const [rows] = await pool.query(
+      'SELECT * FROM wishes WHERE creatorId = ? OR creatorId = ? ORDER BY createdAt DESC',
+      [validIds[0], validIds[1]],
+      env
+    );
+    return rows;
+  },
+
+  async getMemoriesForUsers(userIds: string[], env?: any): Promise<any[]> {
+    const validIds = userIds.filter(Boolean);
+    if (validIds.length === 0) return [];
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data: logsData, error } = await supabase
+        .from('fulfillment_logs')
+        .select('*')
+        .in('authorId', validIds)
+        .in('type', ['image', 'video'])
+        .order('createdAt', { ascending: false });
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('fulfillment_logs')
+          .select('*')
+          .in('authorid', validIds)
+          .in('type', ['image', 'video'])
+          .order('createdat', { ascending: false });
+        logsData = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+
+      const logs = normalizeRows(logsData || []);
+      if (logs.length === 0) return [];
+
+      const wishIds = Array.from(new Set(logs.map((l) => l.wishId).filter(Boolean)));
+      const { data: wishesData, error: wErr } = await supabase
+        .from('wishes')
+        .select('*')
+        .in('id', wishIds);
+      if (wErr) throw new Error(wErr.message);
+
+      const wishMap = new Map<string, any>();
+      for (const w of normalizeRows(wishesData || [])) {
+        wishMap.set(w.id, w);
+      }
+
+      return logs
+        .filter((l) => wishMap.has(l.wishId))
+        .map((l) => {
+          const w = wishMap.get(l.wishId)!;
+          return {
+            ...l,
+            wishStatus: w.status,
+            wishCreatedAt: w.createdAt,
+          };
+        });
+    }
+
+    if (validIds.length === 1) {
+      const [rows] = await pool.query(
+        `SELECT l.*, w.status as wishStatus, w.createdAt as wishCreatedAt
+         FROM fulfillment_logs l
+         JOIN wishes w ON w.id = l.wishId
+         WHERE l.authorId = ? AND l.type IN ('image', 'video')
+         ORDER BY l.createdAt DESC`,
+        [validIds[0]],
+        env
+      );
+      return rows;
+    }
+
+    const [rows] = await pool.query(
+      `SELECT l.*, w.status as wishStatus, w.createdAt as wishCreatedAt
+       FROM fulfillment_logs l
+       JOIN wishes w ON w.id = l.wishId
+       WHERE (l.authorId = ? OR l.authorId = ?) AND l.type IN ('image', 'video')
+       ORDER BY l.createdAt DESC`,
+      [validIds[0], validIds[1]],
+      env
+    );
+    return rows;
+  },
+
+  async createWish(
+    wish: {
+      id: string;
+      creatorId: string;
+      title: string;
+      description?: string;
+      category?: string;
+      priority?: string;
+      tags?: any[];
+      estimatedTime?: number;
+      estimatedCost?: number;
+      status?: string;
+    },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: wish.id,
+        creatorId: wish.creatorId,
+        title: wish.title,
+        description: wish.description ?? '',
+        category: wish.category ?? '',
+        priority: wish.priority ?? 'medium',
+        tags: Array.isArray(wish.tags) ? wish.tags : [],
+        estimatedTime: wish.estimatedTime || 0,
+        estimatedCost: wish.estimatedCost || 0,
+        status: wish.status || 'pending',
+      };
+      let { error } = await supabase.from('wishes').insert(payload);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('wishes').insert(toLowerKeys(payload));
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return;
+    }
+
+    await pool.query(
+      'INSERT INTO wishes (id, creatorId, title, description, category, priority, tags, estimatedTime, estimatedCost, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        wish.id,
+        wish.creatorId,
+        wish.title,
+        wish.description ?? '',
+        wish.category ?? '',
+        wish.priority ?? 'medium',
+        JSON.stringify(wish.tags || []),
+        wish.estimatedTime || 0,
+        wish.estimatedCost || 0,
+        wish.status || 'pending',
+      ],
+      env
+    );
+  },
+
+  async getWishById(id: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase.from('wishes').select('*').eq('id', id).limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query('SELECT * FROM wishes WHERE id = ?', [id], env);
+    return rows[0] || null;
+  },
+
+  async updateWishStatus(
+    id: string,
+    fields: { status: string; actualTime?: number; actualCost?: number },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const updatePayload: Record<string, any> = { status: fields.status };
+      if (fields.actualTime !== undefined) updatePayload.actualTime = fields.actualTime;
+      if (fields.actualCost !== undefined) updatePayload.actualCost = fields.actualCost;
+
+      let { error } = await supabase.from('wishes').update(updatePayload).eq('id', id);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('wishes').update(toLowerKeys(updatePayload)).eq('id', id);
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+
+      if (fields.status === 'fulfilled') {
+        let { error: logErr } = await supabase
+          .from('fulfillment_logs')
+          .update({ isPublic: true })
+          .eq('wishId', id);
+        if (logErr && isColumnError(logErr)) {
+          const retryLog = await supabase
+            .from('fulfillment_logs')
+            .update({ ispublic: true })
+            .eq('wishid', id);
+          logErr = retryLog.error;
+        }
+        if (logErr) throw new Error(logErr.message);
+      }
+      return;
+    }
+
+    let query = 'UPDATE wishes SET status = ?';
+    const params: any[] = [fields.status];
+    if (fields.actualTime !== undefined) {
+      query += ', actualTime = ?';
+      params.push(fields.actualTime);
+    }
+    if (fields.actualCost !== undefined) {
+      query += ', actualCost = ?';
+      params.push(fields.actualCost);
+    }
+    query += ' WHERE id = ?';
+    params.push(id);
+
+    await pool.query(query, params, env);
+
+    if (fields.status === 'fulfilled') {
+      await pool.query('UPDATE fulfillment_logs SET isPublic = TRUE WHERE wishId = ?', [id], env);
+    }
+  },
+
+  async deleteWish(id: string, env?: any): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { error: logErr } = await supabase.from('fulfillment_logs').delete().eq('wishId', id);
+      if (logErr && isColumnError(logErr)) {
+        await supabase.from('fulfillment_logs').delete().eq('wishid', id);
+      }
+      const { error } = await supabase.from('wishes').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query('DELETE FROM fulfillment_logs WHERE wishId = ?', [id], env);
+    await pool.query('DELETE FROM wishes WHERE id = ?', [id], env);
+  },
+
+  async getLogsByWishId(wishId: string, env?: any): Promise<any[]> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('fulfillment_logs')
+        .select('*')
+        .eq('wishId', wishId)
+        .order('createdAt', { ascending: true });
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('fulfillment_logs')
+          .select('*')
+          .eq('wishid', wishId)
+          .order('createdat', { ascending: true });
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return normalizeRows(data || []);
+    }
+    const [rows] = await pool.query(
+      'SELECT * FROM fulfillment_logs WHERE wishId = ? ORDER BY createdAt ASC',
+      [wishId],
+      env
+    );
+    return rows;
+  },
+
+  async getLogsForUsers(userIds: string[], env?: any): Promise<any[]> {
+    const validIds = userIds.filter(Boolean);
+    if (validIds.length === 0) return [];
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('fulfillment_logs')
+        .select('*')
+        .in('authorId', validIds);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('fulfillment_logs')
+          .select('*')
+          .in('authorid', validIds);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return normalizeRows(data || []);
+    }
+
+    const [rows] = await pool.query(
+      'SELECT * FROM fulfillment_logs WHERE authorId = ? OR authorId = ?',
+      [validIds[0], validIds[1] || ''],
+      env
+    );
+    return rows;
+  },
+
+  async getLogById(logId: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('fulfillment_logs')
+        .select('*')
+        .eq('id', logId)
+        .limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query('SELECT * FROM fulfillment_logs WHERE id = ?', [logId], env);
+    return rows[0] || null;
+  },
+
+  async createLog(
+    log: { id: string; wishId: string; authorId: string; type: string; content: string },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: log.id,
+        wishId: log.wishId,
+        authorId: log.authorId,
+        type: log.type,
+        content: log.content,
+        isPublic: false,
+        showInMemories: true,
+      };
+      let { error } = await supabase.from('fulfillment_logs').insert(payload);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('fulfillment_logs').insert(toLowerKeys(payload));
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query(
+      'INSERT INTO fulfillment_logs (id, wishId, authorId, type, content, isPublic, showInMemories) VALUES (?, ?, ?, ?, ?, FALSE, TRUE)',
+      [log.id, log.wishId, log.authorId, log.type, log.content],
+      env
+    );
+  },
+
+  async updateLog(
+    logId: string,
+    fields: { isPublic?: boolean; showInMemories?: boolean },
+    env?: any
+  ): Promise<void> {
+    const updatePayload: Record<string, any> = {};
+    if (fields.isPublic !== undefined) updatePayload.isPublic = fields.isPublic;
+    if (fields.showInMemories !== undefined) updatePayload.showInMemories = fields.showInMemories;
+    if (Object.keys(updatePayload).length === 0) return;
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { error } = await supabase
+        .from('fulfillment_logs')
+        .update(updatePayload)
+        .eq('id', logId);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('fulfillment_logs')
+          .update(toLowerKeys(updatePayload))
+          .eq('id', logId);
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return;
+    }
+
+    const updates: string[] = [];
+    const params: any[] = [];
+    if (fields.isPublic !== undefined) {
+      updates.push('isPublic = ?');
+      params.push(fields.isPublic);
+    }
+    if (fields.showInMemories !== undefined) {
+      updates.push('showInMemories = ?');
+      params.push(fields.showInMemories);
+    }
+    params.push(logId);
+    await pool.query(`UPDATE fulfillment_logs SET ${updates.join(', ')} WHERE id = ?`, params, env);
+  },
+
+  async getSecretsBetweenCouple(userId: string, partnerId: string, env?: any): Promise<any[]> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('secrets')
+        .select('*')
+        .in('authorId', [userId, partnerId])
+        .in('targetId', [userId, partnerId])
+        .order('createdAt', { ascending: false });
+
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('secrets')
+          .select('*')
+          .in('authorid', [userId, partnerId])
+          .in('targetid', [userId, partnerId])
+          .order('createdat', { ascending: false });
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+
+      const rows = normalizeRows(data || []);
+      return rows.filter(
+        (s) =>
+          (s.authorId === userId && s.targetId === partnerId) ||
+          (s.authorId === partnerId && s.targetId === userId)
+      );
+    }
+
+    const [rows] = await pool.query(
+      `SELECT * FROM secrets WHERE
+       (authorId = ? AND targetId = ?) OR
+       (authorId = ? AND targetId = ?)
+       ORDER BY createdAt DESC`,
+      [userId, partnerId, partnerId, userId],
+      env
+    );
+    return rows;
+  },
+
+  async getSecretsForUsers(userIds: string[], env?: any): Promise<any[]> {
+    const validIds = userIds.filter(Boolean);
+    if (validIds.length === 0) return [];
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('secrets')
+        .select('*')
+        .in('authorId', validIds);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('secrets').select('*').in('authorid', validIds);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return normalizeRows(data || []);
+    }
+
+    const [rows] = await pool.query(
+      'SELECT * FROM secrets WHERE authorId = ? OR authorId = ?',
+      [validIds[0], validIds[1] || ''],
+      env
+    );
+    return rows;
+  },
+
+  async createSecret(
+    secret: {
+      id: string;
+      authorId: string;
+      targetId: string;
+      type: string;
+      content: string;
+      requirementTime: number;
+    },
+    env?: any
+  ): Promise<any> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: secret.id,
+        authorId: secret.authorId,
+        targetId: secret.targetId,
+        type: secret.type,
+        content: secret.content,
+        requirementTime: Number(secret.requirementTime) || 0,
+      };
+      let { data, error } = await supabase.from('secrets').insert(payload).select('*').single();
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('secrets')
+          .insert(toLowerKeys(payload))
+          .select('*')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return normalizeRow(data);
+    }
+
+    await pool.query(
+      `INSERT INTO secrets (id, authorId, targetId, type, content, requirementTime)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        secret.id,
+        secret.authorId,
+        secret.targetId,
+        secret.type,
+        secret.content,
+        secret.requirementTime,
+      ],
+      env
+    );
+    const [rows] = await pool.query('SELECT * FROM secrets WHERE id = ?', [secret.id], env);
+    return rows[0];
+  },
+
+  async getSecretById(id: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase.from('secrets').select('*').eq('id', id).limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query('SELECT * FROM secrets WHERE id = ?', [id], env);
+    return rows[0] || null;
+  },
+
+  async deleteSecret(id: string, env?: any): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { error } = await supabase.from('secrets').delete().eq('id', id);
+      if (error) throw new Error(error.message);
+      return;
+    }
+    await pool.query('DELETE FROM secrets WHERE id = ?', [id], env);
+  },
+
+  async importBackupData(
+    data: { wishes: any[]; logs: any[]; secrets: any[] },
+    env?: any
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      for (const rawWish of data.wishes) {
+        const w = normalizeRow(rawWish);
+        const wishPayload = {
+          id: w.id,
+          creatorId: w.creatorId,
+          title: w.title,
+          description: w.description ?? '',
+          category: w.category ?? '',
+          priority: w.priority ?? 'medium',
+          tags: Array.isArray(w.tags) ? w.tags : [],
+          estimatedTime: w.estimatedTime ?? 0,
+          estimatedCost: w.estimatedCost ?? 0,
+          status: w.status || 'pending',
+          createdAt: w.createdAt ? new Date(w.createdAt).toISOString() : new Date().toISOString(),
+          actualTime: w.actualTime ?? null,
+          actualCost: w.actualCost ?? null,
+        };
+        let { error } = await supabase.from('wishes').upsert(wishPayload, { onConflict: 'id' });
+        if (error && isColumnError(error)) {
+          const retry = await supabase
+            .from('wishes')
+            .upsert(toLowerKeys(wishPayload), { onConflict: 'id' });
+          error = retry.error;
+        }
+        if (error) throw new Error(error.message);
+      }
+
+      for (const rawLog of data.logs) {
+        const l = normalizeRow(rawLog);
+        const logPayload = {
+          id: l.id,
+          wishId: l.wishId,
+          authorId: l.authorId,
+          type: l.type,
+          content: l.content,
+          isPublic: Boolean(l.isPublic),
+          showInMemories: l.showInMemories !== undefined ? Boolean(l.showInMemories) : true,
+          createdAt: l.createdAt ? new Date(l.createdAt).toISOString() : new Date().toISOString(),
+        };
+        let { error } = await supabase
+          .from('fulfillment_logs')
+          .upsert(logPayload, { onConflict: 'id' });
+        if (error && isColumnError(error)) {
+          const retry = await supabase
+            .from('fulfillment_logs')
+            .upsert(toLowerKeys(logPayload), { onConflict: 'id' });
+          error = retry.error;
+        }
+        if (error) throw new Error(error.message);
+      }
+
+      for (const rawSecret of data.secrets) {
+        const s = normalizeRow(rawSecret);
+        const secretPayload = {
+          id: s.id,
+          authorId: s.authorId,
+          targetId: s.targetId,
+          type: s.type,
+          content: s.content,
+          requirementTime: Number(s.requirementTime) || 0,
+          createdAt: s.createdAt ? new Date(s.createdAt).toISOString() : new Date().toISOString(),
+        };
+        let { error } = await supabase.from('secrets').upsert(secretPayload, { onConflict: 'id' });
+        if (error && isColumnError(error)) {
+          const retry = await supabase
+            .from('secrets')
+            .upsert(toLowerKeys(secretPayload), { onConflict: 'id' });
+          error = retry.error;
+        }
+        if (error) throw new Error(error.message);
+      }
+      return;
+    }
+
+    const connection = await pool.getConnection(env);
+    try {
+      await connection.beginTransaction();
+
+      for (const rawWish of data.wishes) {
+        const w = normalizeRow(rawWish);
+        await connection.query(
+          `INSERT INTO wishes (id, creatorId, title, description, category, priority, tags, estimatedTime, estimatedCost, status, createdAt, actualTime, actualCost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET
+             title = EXCLUDED.title,
+             description = EXCLUDED.description,
+             category = EXCLUDED.category,
+             priority = EXCLUDED.priority,
+             tags = EXCLUDED.tags,
+             estimatedTime = EXCLUDED.estimatedTime,
+             estimatedCost = EXCLUDED.estimatedCost,
+             status = EXCLUDED.status,
+             actualTime = EXCLUDED.actualTime,
+             actualCost = EXCLUDED.actualCost`,
+          [
+            w.id,
+            w.creatorId,
+            w.title,
+            w.description,
+            w.category,
+            w.priority,
+            JSON.stringify(Array.isArray(w.tags) ? w.tags : []),
+            w.estimatedTime ?? 0,
+            w.estimatedCost ?? 0,
+            w.status || 'pending',
+            w.createdAt ? new Date(w.createdAt) : new Date(),
+            w.actualTime ?? null,
+            w.actualCost ?? null,
+          ]
+        );
+      }
+
+      for (const rawLog of data.logs) {
+        const l = normalizeRow(rawLog);
+        await connection.query(
+          `INSERT INTO fulfillment_logs (id, wishId, authorId, type, content, isPublic, showInMemories, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET
+             content = EXCLUDED.content,
+             isPublic = EXCLUDED.isPublic,
+             showInMemories = EXCLUDED.showInMemories`,
+          [
+            l.id,
+            l.wishId,
+            l.authorId,
+            l.type,
+            l.content,
+            Boolean(l.isPublic),
+            l.showInMemories !== undefined ? Boolean(l.showInMemories) : true,
+            l.createdAt ? new Date(l.createdAt) : new Date(),
+          ]
+        );
+      }
+
+      for (const rawSecret of data.secrets) {
+        const s = normalizeRow(rawSecret);
+        await connection.query(
+          `INSERT INTO secrets (id, authorId, targetId, type, content, requirementTime, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET
+             content = EXCLUDED.content,
+             requirementTime = EXCLUDED.requirementTime`,
+          [
+            s.id,
+            s.authorId,
+            s.targetId,
+            s.type,
+            s.content,
+            Number(s.requirementTime) || 0,
+            s.createdAt ? new Date(s.createdAt) : new Date(),
+          ]
+        );
+      }
+
+      await connection.commit();
+    } catch (dbErr) {
+      await connection.rollback();
+      throw dbErr;
+    } finally {
+      connection.release();
+    }
+  },
+};
+
+export async function initDb(env?: any): Promise<void> {
+  const supabase = getSupabase(env);
+  if (supabase) {
+    console.log('Supabase client configured and ready.');
+    return;
+  }
+
+  const hasPgConfig =
+    getEnvVar(env, 'DATABASE_URL') ||
+    getEnvVar(env, 'SUPABASE_DB_URL') ||
+    getEnvVar(env, 'POSTGRES_URL') ||
+    getEnvVar(env, 'DB_HOST');
+
+  if (!hasPgConfig) {
+    console.log('No DATABASE_URL or SUPABASE_URL configured yet; skipping auto DDL init.');
+    return;
+  }
+
+  const pgExecutor = await getPgExecutor(env);
+  const client = await pgExecutor.getConnection();
   try {
-    // Creating tables
-    await connection.query(`
+    await client.query(`
       CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(255) PRIMARY KEY,
         email VARCHAR(255) UNIQUE NOT NULL,
         password VARCHAR(255) NOT NULL,
         nickname VARCHAR(255),
-        partnerId VARCHAR(255),
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE SET NULL
-      )
-    `);
+        "partnerId" VARCHAR(255) REFERENCES users(id) ON DELETE SET NULL,
+        "recoveryKey" VARCHAR(255) DEFAULT NULL,
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
 
-    await connection.query(`
       CREATE TABLE IF NOT EXISTS wishes (
         id VARCHAR(255) PRIMARY KEY,
-        creatorId VARCHAR(255) NOT NULL,
+        "creatorId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         title VARCHAR(255) NOT NULL,
         description TEXT,
         category VARCHAR(255),
         priority VARCHAR(255),
-        tags JSON,
-        estimatedTime INT DEFAULT 0,
-        estimatedCost INT DEFAULT 0,
-        status ENUM('pending', 'in_progress', 'fulfilled') DEFAULT 'pending',
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updatedAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-        FOREIGN KEY (creatorId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
+        tags JSONB DEFAULT '[]'::jsonb,
+        "estimatedTime" DOUBLE PRECISION DEFAULT 0,
+        "estimatedCost" DECIMAL(10, 2) DEFAULT 0,
+        "actualTime" DOUBLE PRECISION DEFAULT NULL,
+        "actualCost" DECIMAL(10, 2) DEFAULT NULL,
+        status VARCHAR(50) CHECK (status IN ('pending', 'in_progress', 'fulfilled')) DEFAULT 'pending',
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
 
-    await connection.query(`
       CREATE TABLE IF NOT EXISTS fulfillment_logs (
         id VARCHAR(255) PRIMARY KEY,
-        wishId VARCHAR(255) NOT NULL,
-        authorId VARCHAR(255) NOT NULL,
-        type ENUM('text', 'image', 'video') NOT NULL,
+        "wishId" VARCHAR(255) NOT NULL REFERENCES wishes(id) ON DELETE CASCADE,
+        "authorId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        type VARCHAR(50) CHECK (type IN ('text', 'image', 'video')) NOT NULL,
         content TEXT NOT NULL,
-        isPublic BOOLEAN DEFAULT FALSE,
-        showInMemories BOOLEAN DEFAULT TRUE,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (wishId) REFERENCES wishes(id) ON DELETE CASCADE,
-        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
+        "isPublic" BOOLEAN DEFAULT FALSE,
+        "showInMemories" BOOLEAN DEFAULT TRUE,
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
 
-    await connection.query(`
       CREATE TABLE IF NOT EXISTS secrets (
         id VARCHAR(255) PRIMARY KEY,
-        authorId VARCHAR(255) NOT NULL,
-        targetId VARCHAR(255) NOT NULL,
-        type ENUM('text', 'image', 'video') NOT NULL,
+        "authorId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        "targetId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        type VARCHAR(50) CHECK (type IN ('text', 'image', 'video')) NOT NULL,
         content TEXT NOT NULL,
-        requirementTime INT NOT NULL DEFAULT 0,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (authorId) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (targetId) REFERENCES users(id) ON DELETE CASCADE
-      )
-    `);
+        "requirementTime" DOUBLE PRECISION NOT NULL DEFAULT 0,
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
 
-    await connection.query(`
       CREATE TABLE IF NOT EXISTS password_reset_requests (
         id VARCHAR(255) PRIMARY KEY,
-        userId VARCHAR(255) NOT NULL,
-        partnerId VARCHAR(255) NOT NULL,
+        "userId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        "partnerId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         code VARCHAR(255),
-        status ENUM('pending', 'approved', 'used') DEFAULT 'pending',
-        expiresAt TIMESTAMP NULL,
-        createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
-        FOREIGN KEY (partnerId) REFERENCES users(id) ON DELETE CASCADE
-      )
+        status VARCHAR(50) CHECK (status IN ('pending', 'approved', 'used')) DEFAULT 'pending',
+        "expiresAt" TIMESTAMPTZ NULL,
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
     `);
-
-    // Add columns if they don't exist
-    try {
-      await connection.query(`ALTER TABLE users ADD COLUMN recoveryKey VARCHAR(255) DEFAULT NULL`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE fulfillment_logs ADD COLUMN isPublic BOOLEAN DEFAULT FALSE`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE fulfillment_logs ADD COLUMN showInMemories BOOLEAN DEFAULT TRUE`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE wishes ADD COLUMN actualTime INT DEFAULT NULL`);
-    } catch (e) {}
-    try {
-      await connection.query(`ALTER TABLE wishes ADD COLUMN actualCost DECIMAL(10, 2) DEFAULT NULL`);
-    } catch (e) {}
-
-    try {
-      await connection.query(`ALTER TABLE wishes MODIFY COLUMN actualTime INT DEFAULT NULL`);
-      await connection.query(`ALTER TABLE wishes MODIFY COLUMN actualCost DECIMAL(10, 2) DEFAULT NULL`);
-      await connection.query(`UPDATE wishes SET actualTime = NULL WHERE actualTime = 0 AND status != 'fulfilled'`);
-      await connection.query(`UPDATE wishes SET actualCost = NULL WHERE actualCost = 0.00 AND status != 'fulfilled'`);
-    } catch(e) {
-      console.error("Migration error:", e)
-    }
-
-    console.log('Database and tables initialized successfully.');
+    console.log('PostgreSQL tables initialized successfully.');
   } finally {
-    connection.release();
+    client.release();
   }
 }
 

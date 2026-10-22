@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { format } from "date-fns";
 import { Heart, Search, EyeOff, Eye, LayoutGrid, Rows } from "lucide-react";
 import { cn } from "../lib/utils";
+import { apiFetch, resolveMediaUrl } from "../lib/api";
 
 export default function Memories() {
   const { appUser, token } = useAuth();
@@ -15,21 +16,24 @@ export default function Memories() {
 
   useEffect(() => {
     if (!token) return;
-    fetch('/api/wishes/timeline/memories', {
+    apiFetch('/api/wishes/timeline/memories', {
       headers: { Authorization: `Bearer ${token}` }
     })
     .then(r => r.json())
     .then(data => {
-      setMemories(data);
+      setMemories(Array.isArray(data) ? data : []);
       setLoading(false);
     })
-    .catch(console.error);
+    .catch(err => {
+      console.error(err);
+      setLoading(false);
+    });
   }, [token]);
 
   const handleToggleMemoryVisibility = async (logId: string, currentStatus: boolean) => {
     if (!token) return;
     try {
-      await fetch(`/api/wishes/logs/${logId}`, {
+      await apiFetch(`/api/wishes/logs/${logId}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -113,9 +117,9 @@ export default function Memories() {
                   layout === "grid" ? "w-full h-full" : "w-full max-h-[400px]"
                 )}>
                   {memory.type === "image" ? (
-                    <img src={memory.content} alt="Memory" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
+                    <img src={resolveMediaUrl(memory.content)} alt="Memory" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" />
                   ) : (
-                    <video src={memory.content} controls className="w-full h-full object-cover bg-black" />
+                    <video src={resolveMediaUrl(memory.content)} controls playsInline className="w-full h-full object-cover bg-black" />
                   )}
                 </div>
 
@@ -136,7 +140,7 @@ export default function Memories() {
                     onClick={() => handleToggleMemoryVisibility(memory.id, Boolean(memory.showInMemories))}
                     title={activeTab === 'shown' ? (t("hide_from_memories") || "Hide from memory wall") : (t("show") || "Show")}
                     className={cn(
-                      "absolute top-3 right-3 p-2 bg-white/80 backdrop-blur-md rounded-full text-sand-700 hover:text-brown-800 opacity-0 group-hover:opacity-100 transition-opacity shadow-sm border border-white"
+                      "absolute top-3 right-3 p-2 bg-white/80 backdrop-blur-md rounded-full text-sand-700 hover:text-brown-800 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shadow-sm border border-white active:scale-95"
                     )}
                   >
                     {activeTab === 'shown' ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

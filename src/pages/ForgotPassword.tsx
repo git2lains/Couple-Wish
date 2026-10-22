@@ -3,6 +3,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
+import { apiFetch } from "../lib/api";
+import { isMobilePlatform, shouldEnableTurnstile } from "../lib/platform";
 
 export default function ForgotPassword() {
   const { t } = useTranslation();
@@ -22,16 +24,21 @@ export default function ForgotPassword() {
   const [success, setSuccess] = useState("");
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+  const turnstileEnabled = shouldEnableTurnstile();
 
   const handlePartnerRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setSuccess("");
     try {
-      const res = await fetch('/api/auth/forgot-password/request', {
+      const res = await apiFetch('/api/auth/forgot-password/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, turnstileToken })
+        body: JSON.stringify({
+          email,
+          turnstileToken: turnstileEnabled ? turnstileToken : undefined,
+          isMobile: isMobilePlatform(),
+        })
       });
       const data = await res.json();
       if (res.ok) {
@@ -49,10 +56,10 @@ export default function ForgotPassword() {
     e.preventDefault();
     setError("");
     if (newPassword !== confirmPassword) {
-      return setError(t("error") + ": Passwords do not match");
+      return setError(t("passwords_dont_match") || "Passwords do not match");
     }
     try {
-      const res = await fetch('/api/auth/forgot-password/reset-with-code', {
+      const res = await apiFetch('/api/auth/forgot-password/reset-with-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, code, newPassword })
@@ -72,10 +79,10 @@ export default function ForgotPassword() {
     e.preventDefault();
     setError("");
     if (newPassword !== confirmPassword) {
-      return setError(t("error") + ": Passwords do not match");
+      return setError(t("passwords_dont_match") || "Passwords do not match");
     }
     try {
-      const res = await fetch('/api/auth/forgot-password/reset-with-key', {
+      const res = await apiFetch('/api/auth/forgot-password/reset-with-key', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, recoveryKey, newPassword })
@@ -92,15 +99,15 @@ export default function ForgotPassword() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 font-sans relative">
+    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 py-8 pt-safe pb-safe font-sans relative">
       <LanguageToggle />
-      <div className="bg-white p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-sm">
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-16 h-16 bg-tan-500 rounded-full flex items-center justify-center text-white font-serif italic text-3xl mb-4">
+      <div className="bg-white p-6 sm:p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-sm">
+        <div className="flex flex-col items-center mb-6 sm:mb-8">
+          <div className="w-14 h-14 sm:w-16 sm:h-16 bg-tan-500 rounded-full flex items-center justify-center text-white font-serif italic text-2xl sm:text-3xl mb-3 sm:mb-4">
             W
           </div>
           <h1 className="text-2xl font-serif font-bold text-brown-800">{t("forgot_password")}</h1>
-          <p className="text-sand-700 text-sm mt-2 text-center">
+          <p className="text-sand-700 text-sm mt-1.5 text-center">
             {mode === "partner" ? t("forgot_password_desc") : t("recovery_key_desc")}
           </p>
         </div>
@@ -115,22 +122,23 @@ export default function ForgotPassword() {
               <input
                 type="email"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                autoComplete="email"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
             </div>
             
-            {siteKey && (
-              <div className="flex justify-center mt-2">
+            {turnstileEnabled && siteKey && (
+              <div className="flex justify-center mt-2 overflow-x-auto">
                 <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
               </div>
             )}
 
             <button
               type="submit"
-              disabled={!!siteKey && !turnstileToken}
-              className="w-full bg-brown-800 hover:bg-brown-900 disabled:opacity-50 text-white font-medium py-3 rounded-xl transition-colors mt-2"
+              disabled={turnstileEnabled && !turnstileToken}
+              className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
             >
               {t("request_partner_help")}
             </button>
@@ -144,7 +152,7 @@ export default function ForgotPassword() {
               <input
                 type="text"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow tracking-widest font-mono"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow tracking-widest font-mono text-base"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
               />
@@ -154,7 +162,7 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
@@ -164,14 +172,14 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
             <button
               type="submit"
-              className="w-full bg-brown-800 hover:bg-brown-900 text-white font-medium py-3 rounded-xl transition-colors mt-2"
+              className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] text-white font-medium py-3.5 rounded-xl transition-all mt-2"
             >
               {t("reset_password")}
             </button>
@@ -185,7 +193,8 @@ export default function ForgotPassword() {
               <input
                 type="email"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                autoComplete="email"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />
@@ -195,7 +204,7 @@ export default function ForgotPassword() {
               <input
                 type="text"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow tracking-widest font-mono"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow tracking-widest font-mono text-sm sm:text-base"
                 value={recoveryKey}
                 onChange={(e) => setRecoveryKey(e.target.value.toUpperCase())}
                 placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
@@ -206,7 +215,7 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
@@ -216,14 +225,14 @@ export default function ForgotPassword() {
               <input
                 type="password"
                 required
-                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
             <button
               type="submit"
-              className="w-full bg-brown-800 hover:bg-brown-900 text-white font-medium py-3 rounded-xl transition-colors mt-2"
+              className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] text-white font-medium py-3.5 rounded-xl transition-all mt-2"
             >
               {t("reset_password")}
             </button>

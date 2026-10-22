@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { useDialog } from "../context/DialogContext";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { apiFetch } from "../lib/api";
 
 export default function NewWish() {
   const { appUser, token } = useAuth();
@@ -45,7 +46,7 @@ export default function NewWish() {
     try {
       const tagsList = tags.split(",").map(t => t.trim()).filter(t => t.length > 0).slice(0, 5);
 
-      const res = await fetch('/api/wishes', {
+      const res = await apiFetch('/api/wishes', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -110,11 +111,11 @@ export default function NewWish() {
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-sand-700 mb-1">{t("wish_category")}</label>
             <select
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800"
+              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 text-base"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
             >
@@ -124,7 +125,7 @@ export default function NewWish() {
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-sand-700 mb-1">{t("wish_priority")}</label>
             <select
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800"
+              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 text-base"
               value={priority}
               onChange={(e) => setPriority(e.target.value)}
             >

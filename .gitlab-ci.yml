@@ -1,0 +1,66 @@
+stages:
+  - build_web
+  - build_apk
+
+variables:
+  npm_config_cache: "$CI_PROJECT_DIR/.npm"
+
+cache:
+  key:
+    files:
+      - package-lock.json
+  paths:
+    - .npm/
+
+build_web:
+  stage: build_web
+  image: node:20-bullseye
+  script:
+    - npm ci
+    - npm run build
+  artifacts:
+    name: "web-dist-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dist/
+    expire_in: 7 days
+
+build_apk:
+  stage: build_apk
+  image: mingc/android-build-box:latest
+  needs:
+    - job: build_web
+      artifacts: true
+  before_script:
+    - |
+      if ! command -v node >/dev/null 2>&1; then
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+        apt-get install -y nodejs
+      fi
+    - node -v
+    - npm -v
+  script:
+    - npm ci
+    - |
+      if [ ! -d "android" ]; then
+        npx cap add android || true
+      fi
+    - npx cap sync android
+    - |
+      MANIFEST="android/app/src/main/AndroidManifest.xml"
+      if [ -f "$MANIFEST" ]; then
+        if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+        fi
+        if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+          sed -i 's/<\/manifest>/    <uses-permission android:name="android.permission.INTERNET" \/>\n<\/manifest>/' "$MANIFEST"
+        fi
+      fi
+    - cd android && chmod +x gradlew && ./gradlew assembleDebug
+    - cd "$CI_PROJECT_DIR"
+    - cp android/app/build/outputs/apk/debug/app-debug.apk couple-wish.apk
+  artifacts:
+    name: "couple-wish-apk-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - couple-wish.apk
+      - android/app/build/outputs/apk/debug/*.apk
+    expire_in: 30 days

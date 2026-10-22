@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "motion/react";
 import { Key, AlertCircle, Copy, Check } from "lucide-react";
+import { apiFetch } from "../lib/api";
 
 export function GlobalPopups() {
   const { token, appUser } = useAuth();
@@ -21,14 +22,14 @@ export function GlobalPopups() {
     if (!token || !appUser) return;
 
     // Check recovery key
-    fetch('/api/auth/recovery-key/check', {
+    apiFetch('/api/auth/recovery-key/check', {
       headers: { Authorization: `Bearer ${token}` }
     })
     .then(res => res.json())
     .then(data => {
       if (data && data.hasKey === false) {
         // Generate new key
-        fetch('/api/auth/recovery-key/generate', {
+        apiFetch('/api/auth/recovery-key/generate', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` }
         })
@@ -44,7 +45,7 @@ export function GlobalPopups() {
     .catch(console.error);
 
     // Check pending partner requests
-    fetch('/api/auth/forgot-password/pending', {
+    apiFetch('/api/auth/forgot-password/pending', {
       headers: { Authorization: `Bearer ${token}` }
     })
     .then(res => res.json())
@@ -61,7 +62,7 @@ export function GlobalPopups() {
   const handleApprovePartner = async () => {
     if (!pendingRequest) return;
     try {
-      const res = await fetch('/api/auth/forgot-password/approve', {
+      const res = await apiFetch('/api/auth/forgot-password/approve', {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -214,7 +215,7 @@ export function GlobalPopups() {
                   {t("success")}
                 </h3>
                 <p className="text-sm text-sand-700 leading-relaxed mb-6">
-                  请将以下验证码发送给伴侣：
+                  {t("send_code_to_partner") || "请将以下验证码发送给伴侣："}
                 </p>
                 
                 <button

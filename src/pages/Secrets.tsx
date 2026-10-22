@@ -4,6 +4,7 @@ import { useDialog } from "../context/DialogContext";
 import { useTranslation } from "react-i18next";
 import { Lock, Unlock, MessageCircle, Image as ImageIcon, Video, Plus, Heart, Trash2 } from "lucide-react";
 import { format } from "date-fns";
+import { apiFetch, resolveMediaUrl } from "../lib/api";
 
 export default function Secrets() {
   const { appUser, token } = useAuth();
@@ -29,7 +30,7 @@ export default function Secrets() {
     // Fetch stats to get myTime
     const fetchStats = async () => {
       try {
-        const res = await fetch('/api/statistics', {
+        const res = await apiFetch('/api/statistics', {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (res.ok) {
@@ -44,12 +45,12 @@ export default function Secrets() {
     // Fetch secrets
     const fetchSecrets = async () => {
       try {
-        const res = await fetch('/api/secrets', {
+        const res = await apiFetch('/api/secrets', {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (res.ok) {
           const data = await res.json();
-          setSecrets(data);
+          setSecrets(Array.isArray(data) ? data : []);
         }
       } catch (e) {
         console.error(e);
@@ -67,7 +68,7 @@ export default function Secrets() {
     try {
       const parsedReqTime = parseFloat(reqTime) || 0;
       
-      const res = await fetch('/api/secrets', {
+      const res = await apiFetch('/api/secrets', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -101,7 +102,7 @@ export default function Secrets() {
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`/api/secrets/${id}`, {
+      const res = await apiFetch(`/api/secrets/${id}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -131,7 +132,7 @@ export default function Secrets() {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const uploadRes = await fetch('/api/upload', {
+      const uploadRes = await apiFetch('/api/upload', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}` },
         body: formData
@@ -296,10 +297,10 @@ export default function Secrets() {
                     <p className="text-sm text-brown-900 whitespace-pre-wrap">{secret.content}</p>
                   )}
                   {secret.type === 'image' && (
-                    <img src={secret.content} alt="secret" className="w-full rounded-xl" />
+                    <img src={resolveMediaUrl(secret.content)} alt="secret" className="w-full rounded-xl" />
                   )}
                   {secret.type === 'video' && (
-                    <video src={secret.content} controls className="w-full rounded-xl bg-black" />
+                    <video src={resolveMediaUrl(secret.content)} controls playsInline className="w-full rounded-xl bg-black" />
                   )}
                 </div>
               )}

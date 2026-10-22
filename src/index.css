@@ -13,3 +13,19 @@
   --color-tan-500: #D4A373;
   --color-sage-500: #A5A58D;
 }
+
+html, body {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: none;
+  background-color: #FAF8F5;
+  overflow-x: hidden;
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

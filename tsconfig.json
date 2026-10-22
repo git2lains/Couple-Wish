@@ -22,12 +22,15 @@
     },
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": ["node"] 
+    "types": ["node", "vite/client"]
   },
   "include": [
     "src/**/*.ts",
     "src/**/*.tsx",
     "server.ts",
-    "vite.config.ts"
-  ]
+    "vite.config.ts",
+    "capacitor.config.ts",
+    "functions/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "android"]
 }

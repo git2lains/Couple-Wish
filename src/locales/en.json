@@ -168,10 +168,17 @@
   "agree": "Agree",
   "cancel": "Cancel",
   "copy_code": "Click to copy code",
-  " ": "Your New Recovery Key",
+  "new_recovery_key_title": "Your New Recovery Key",
   "new_recovery_key_desc": "Please save this key securely. It can recover your account if both of you forget your passwords.",
   "reset_recovery_key": "Reset Recovery Key",
   "reset_recovery_key_warning": "Resetting will invalidate the old key immediately. Are you sure?",
   "new_recovery_key_is": "Your new recovery key is:",
-  "please_save_securely": "Please save it securely."
+  "please_save_securely": "Please save it securely.",
+  "server_url": "Server URL",
+  "server_url_placeholder": "https://your-couple-wish.pages.dev",
+  "server_url_saved": "Server URL saved",
+  "configure_server": "Server Settings",
+  "passwords_dont_match": "Passwords do not match",
+  "creator_only_fulfill": "Only the wish creator can mark it as fulfilled",
+  "send_code_to_partner": "Please send the following verification code to your partner:"
 }

@@ -18,45 +18,113 @@
 - **密码恢复**：请求您的伴侣进行协助或使用恢复密钥。
 - **安全设计**：系统没有后台和管理员，这意味着想要获取用户的信息，需要较高的技术门槛。
 - **多语言支持**：完全支持英文和中文切换。
+- **全平台响应式与移动端 APK**：针对手机屏幕全面优化底部导航与触控体验，支持通过 Capacitor 与 GitLab CI/CD 自动构建 Android 安装包（APK）。
 
-## 快速体验
+## Serverless 架构说明
 
-如果您使用 64 位的操作系统，可前往[发布页面](https://github.com/lainso/Couple-Wish/releases/latest)直接下载可执行程序快速体验。
+本分支（`serverless`）采用全 Serverless 云原生架构，无需自行购买和维护传统服务器：
 
-## 快速部署
+- **前端与边缘后端**：**Cloudflare Pages + Cloudflare Pages Functions**（前端静态资源托管于 Cloudflare 全球边缘网络，后端 API 由 `functions/api/[[route]].ts` 提供无服务器运行环境）。
+- **数据库**：**Supabase (PostgreSQL)**（托管式 PostgreSQL 数据库，支持通过 Supabase REST/Client API 或标准 PostgreSQL 连接串访问）。
+- **对象存储**：**Cloudflare R2**（用于存储实现愿望和心里话中的照片、视频等媒体文件，支持原生 `R2_BUCKET` 绑定或 S3 兼容 API 访问）。
+- **人机验证**：**Cloudflare Turnstile**（当通过 Web 浏览器访问时启用 Turnstile 验证防止暴力破解；当通过 Android 移动端 App 访问时自动禁用，保证原生流畅体验）。
+- **移动端客户端**：**Capacitor (Android) + GitLab CI/CD**（将前端应用打包为原生 Android APK，支持通过 GitLab 流水线自动编译并发布产物）。
 
-部署该应用程序最简单的方法是使用 Docker Compose。
+## 部署指南（Cloudflare Pages + Supabase + R2）
 
-1. 克隆代码库。
-2. (可选但推荐)将 `.env.example` 重命名为 `.env`，并在其中填写您的配置。
-2. 运行 `docker-compose up -d`。
-3. 服务器将在端口 `80` 上启动。您可以在浏览器访问 `http://localhost` 进入系统。
-4. MySQL 数据库将在 `localhost:3306` 上运行。
+### 第一步：初始化 Supabase 数据库
 
-## 安全提醒
+1. 登录 [Supabase](https://supabase.com/) 并创建一个新项目。
+2. 进入项目控制台左侧菜单的 **SQL Editor**，新建一个查询（New Query）。
+3. 将本仓库中的 `supabase/schema.sql` 文件内容完整复制到 SQL Editor 中，点击 **Run** 执行。该脚本会自动创建 `users`、`wishes`、`fulfillment_logs`、`secrets`、`password_reset_requests` 等数据表、外键索引以及 `updatedAt` 自动更新时间触发器。
+4. 进入 **Project Settings -> API**，获取以下信息：
+   - **Project URL**（对应 `SUPABASE_URL`）
+   - **Project API keys -> `service_role` secret**（对应 `SUPABASE_SERVICE_ROLE_KEY`）
+   - *(可选)* 如需使用直连 PostgreSQL 模式，可在 **Project Settings -> Database** 中获取连接串（对应 `DATABASE_URL`）。
 
-尽管提供了非常方便的部署方式，但是在部署到公网服务器上时，我仍然非常推荐你做一些安全措施：
+### 第二步：配置 Cloudflare R2 对象存储
 
-1. 在 .env 中配置强密码，特别是数据库密码和 Token 密钥，并花 5 分钟配置一下 [Cloudflre Turnstile](https://developers.cloudflare.com/turnstile/get-started/#implementation) 免费的人机认证。
-2. 建议把域名托管到 Cloudflare 并开启流量代理，以获得免费的 HTTPS 加密和全球 CDN 服务。
+1. 登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，进入 **R2 Object Storage** 并创建一个存储桶（例如命名为 `couple-wish`）。
+2. 您可以使用以下任意一种方式连接 R2：
+   - **方式 A（推荐，原生绑定）**：在 Cloudflare Pages 项目的 **Settings -> Functions -> R2 bucket bindings** 中添加绑定，变量名设为 `R2_BUCKET`，指向您创建的存储桶。
+   - **方式 B（S3 API 密钥）**：在 R2 控制台右上角点击 **Manage R2 API Tokens**，创建一个具有 **对象读写（Object Read & Write）** 权限的令牌，记录下 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` 和 `R2_BUCKET_NAME`。
+3. *(可选)* 如果您为 R2 存储桶配置了公开访问域名，可将其配置到 `R2_PUBLIC_URL`；如果留空，系统会自动通过内置的 `/uploads/*` Cloudflare Function 代理读取媒体文件。
 
-## 非容器化部署
+### 第三步：部署到 Cloudflare Pages
 
-1. 确保已安装 Node.js 和运行中的 MySQL 实例。
-2. 将 `.env.example` 复制一份并重命名为 `.env`，然后根据情况修改配置。
-   ```text
-   DB_HOST="your_db_address"                     # 数据库地址
-   DB_USER="your_db_user"                        # 数据库用户
-   DB_PASSWORD="your_db_password"                # 数据库密码
-   DB_NAME="your_db_name"                        # 数据库名称
-   JWT_SECRET="your_jwt_key"                     # 身份认证的加密密钥
-   BACKUP_PASSWORD="your_secure_backup_password" # 备份包的解压密码
+1. 在 Cloudflare 控制台进入 **Workers & Pages -> Create application -> Pages -> Connect to Git**，选择您的代码仓库及 `serverless` 分支。
+2. 配置构建选项：
+   - **Framework preset**：`Vite`
+   - **Build command**：`npm run build`
+   - **Build output directory**：`dist`
+3. 在 **Settings -> Environment variables** 中配置以下环境变量（见下表），然后触发部署即可。
 
-   VITE_TURNSTILE_SITE_KEY="your_cloudflare_turnstile_sitekey"  # (可选)Cloudflare Turnstile 站点密钥
-   TURNSTILE_SECRET_KEY="your_cloudflare_turnstile_secret_key"  # (可选)Cloudflare Turnstile 密钥
+## Cloudflare Pages 环境变量说明
+
+在 Cloudflare Pages 的 **Settings -> Environment variables** 中配置以下环境变量：
+
+| 变量名 | 是否必填 | 说明 |
+| :--- | :---: | :--- |
+| `SUPABASE_URL` | 必填 | Supabase 项目 URL（例如 `https://xyzcompany.supabase.co`） |
+| `SUPABASE_SERVICE_ROLE_KEY` | 必填 | Supabase `service_role` 密钥（或使用 `SUPABASE_KEY`） |
+| `DATABASE_URL` | 可选 | PostgreSQL 数据库直连连接串（若不使用 Supabase HTTP API 时配置） |
+| `R2_ACCOUNT_ID` | 必填* | Cloudflare 账户 ID（若未配置原生 `R2_BUCKET` 绑定则必填） |
+| `R2_ACCESS_KEY_ID` | 必填* | Cloudflare R2 S3 API Access Key ID |
+| `R2_SECRET_ACCESS_KEY` | 必填* | Cloudflare R2 S3 API Secret Access Key |
+| `R2_BUCKET_NAME` | 必填* | Cloudflare R2 存储桶名称 |
+| `R2_PUBLIC_URL` | 可选 | R2 存储桶公开访问域名（若留空，媒体文件将通过内置的 `/uploads/*` Cloudflare Function 提供访问） |
+| `JWT_SECRET` | 必填 | JWT 身份认证签名加密密钥（请设置高强度随机字符串） |
+| `BACKUP_PASSWORD` | 必填 | 数据备份导出与导入 ZIP 包的加密/解密密码 |
+| `VITE_TURNSTILE_SITE_KEY` | 可选 | Cloudflare Turnstile 站点密钥（Web 端访问时启用；移动端 App 访问时自动禁用） |
+| `TURNSTILE_SECRET_KEY` | 可选 | Cloudflare Turnstile 服务端密钥（后端校验 Web 请求时使用） |
+| `VITE_API_BASE_URL` | 可选 | 移动端独立 APK 构建时连接的后端 API 域名（例如 `https://couple-wish.pages.dev`） |
+
+> **提示**：如果您在 Cloudflare Pages 的 **Settings -> Functions -> R2 bucket bindings** 中绑定了名为 `R2_BUCKET` 的存储桶，则无需必填 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。
+
+## 移动端 Android APK 构建（Capacitor & GitLab CI/CD）
+
+本项目已集成 [Capacitor](https://capacitorjs.com/)（配置文件为 `capacitor.config.ts`），支持将应用打包为原生 Android APK。移动端会自动隐藏 Cloudflare Turnstile 人机验证组件，并通过 `VITE_API_BASE_URL` 与您的云端 API 通信。
+
+### 方式一：GitLab CI/CD 自动构建 APK
+
+仓库内置了 `.gitlab-ci.yml` 流水线配置，当代码推送到 `serverless`（或任意分支/标签）时会自动触发两个阶段：
+
+1. **`build_web`**：在 Node.js 20 环境中安装依赖并执行 `npm run build` 生成前端静态资源 `dist/`。
+2. **`build_apk`**：自动初始化/同步 Capacitor Android 工程（`npx cap sync android`），配置网络权限，调用 Gradle（`./gradlew assembleDebug`）编译生成 Android 安装包。
+
+**使用步骤**：
+1. 在 GitLab 项目的 **Settings -> CI/CD -> Variables** 中添加变量 `VITE_API_BASE_URL`，值填写您部署好的 Cloudflare Pages 域名（例如 `https://couple-wish.pages.dev`）。
+2. 推送代码或手动运行流水线。
+3. 流水线完成后，在 `build_apk` 任务右侧点击 **Download artifacts** 即可下载构建好的 `couple-wish.apk`（以及 `android/app/build/outputs/apk/debug/app-debug.apk`）。
+
+### 方式二：本地手动构建 APK
+
+1. 确保本地已安装 Node.js、JDK 17/21 以及 Android SDK。
+2. 复制 `.env.example` 为 `.env`，并设置后端地址：
+   ```env
+   VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
    ```
-3. 运行 `npm install` 安装所有依赖。
-4. 运行 `npm run dev` 启动开发服务器。数据库和相关的表会在启动时自动创建。
+3. 安装依赖并构建前端资源：
+   ```bash
+   npm install
+   npm run build
+   ```
+4. 添加并同步 Android 平台：
+   ```bash
+   npx cap add android
+   npx cap sync android
+   ```
+5. 编译生成 Debug APK：
+   ```bash
+   cd android && ./gradlew assembleDebug
+   ```
+   构建产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
+
+## 本地开发
+
+1. 将 `.env.example` 复制并重命名为 `.env`，填入您的 Supabase 和 Cloudflare R2 配置。
+2. 运行 `npm install` 安装所有依赖。
+3. 运行 `npm run dev` 启动本地开发服务器。
 
 ## 许可证
 

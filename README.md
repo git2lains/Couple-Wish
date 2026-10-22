@@ -11,52 +11,120 @@ A tool built purely on a single person's beautiful fantasy of love. The goal is 
 - **User Registration & Partner Pairing**: Create an account and securely pair with your partner using a unique code.
 - **Wishes & Wishlist**: Write down your wishes, setting estimated time, cost, category, and priority.
 - **Fulfillment & Records**: Fulfill wishes for your partner and leave pictures, videos, or text as logs to save precious romantic memories. Unfulfilled wishes hide their details by default to keep a sense of mystery.
-- **Memory Wall**: You can view all videos and photos left during the process of fulfilling wishes. It supports hiding some videos and photos so that only the most beautiful moments remain on the memory wall.
-- **Secret Messages**: An exclusive secret messages section for couples. You can send a text, picture, or video to your partner, setting a condition that they must fulfill enough wishes for you (time requirement) before it unlocks.
+- **Memory Wall**: View all videos and photos left during the process of fulfilling wishes. Supports hiding specific videos and photos so that only the most beautiful moments remain on the memory wall.
+- **Secret Messages**: An exclusive secret messages section for couples. Send a text, picture, or video to your partner, setting a condition that they must fulfill enough wishes for you (time requirement) before it unlocks.
 - **Statistics**: View statistics of both sides' devotion. By default, your own devotion section is hidden and requires manual confirmation to view, encouraging everyone to focus more on how much their partner has devoted to them.
-- **Backup & Import**: Easily export and import wishes, memory logs, media files, and secret records. The exported content is encrypted with a password, and before importing, the system will verify whether both parties' email addresses exist in the current database to ensure data security.
+- **Backup & Import**: Easily export and import wishes, memory logs, media files, and secret records. Exported backups are encrypted with a password, and before importing, the system verifies whether both parties' email addresses exist in the current database to ensure data security.
 - **Password Recovery**: Ask your partner for assistance or use the recovery key.
 - **Security Design**: The system has no admin panel or administrator, meaning there is a high technical barrier to accessing user information.
 - **Multilingual Support**: Fully supports switching between English and Chinese.
+- **Mobile-Responsive UI & Android APK**: Optimized touch interactions and bottom navigation bar for mobile screens, with native Android APK packaging powered by Capacitor and automated builds via GitLab CI/CD.
 
-## Quick Experience
+## Serverless Architecture
 
-If you are using a 64-bit operating system, you can visit the [releases page](https://github.com/lainso/Couple-Wish/releases/latest) to directly download the executable and give it a quick try.
+This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, eliminating the need to provision or maintain traditional servers:
 
-## Quick Deployment (Docker Compose)
+- **Frontend & Edge Runtime**: **Cloudflare Pages + Cloudflare Pages Functions** (static assets served globally on Cloudflare's edge network; backend API routes powered by `functions/api/[[route]].ts`).
+- **Database**: **Supabase (PostgreSQL)** (managed PostgreSQL database accessed via the Supabase HTTP API or direct PostgreSQL connection string).
+- **Object Storage**: **Cloudflare R2** (stores uploaded photos, videos, and media files via either a native `R2_BUCKET` binding or the S3-compatible HTTP API).
+- **Bot Protection**: **Cloudflare Turnstile** (enabled when accessed via a Web browser to protect against brute-force attacks; automatically bypassed/disabled on the Android Mobile App).
+- **Mobile App**: **Capacitor (Android) + GitLab CI/CD** (packages the web application into a standalone Android APK and automatically compiles artifacts via GitLab CI/CD).
 
-The easiest way to deploy the application is using Docker Compose.
+## Deployment Guide (Cloudflare Pages + Supabase + R2)
 
-1. Clone the repository.
-2. (Optional but recommended) Rename `.env.example` to `.env` and fill in your configuration.
-3. Run `docker-compose up -d`.
-4. The server will start on port `80`. You can access the system at `http://localhost` in your browser.
-5. The MySQL database will run on `localhost:3306`.
+### Step 1: Initialize the Supabase Database
 
-## Security Reminders
+1. Sign in to [Supabase](https://supabase.com/) and create a new project.
+2. Open the **SQL Editor** from the left sidebar in your Supabase Dashboard and create a new query.
+3. Copy the entire contents of `supabase/schema.sql` from this repository into the SQL Editor and click **Run**. This creates the required PostgreSQL tables (`users`, `wishes`, `fulfillment_logs`, `secrets`, `password_reset_requests`), foreign-key indexes, and the `updatedAt` auto-update trigger.
+4. Navigate to **Project Settings -> API** and copy:
+   - **Project URL** (`SUPABASE_URL`)
+   - **Project API keys -> `service_role` secret** (`SUPABASE_SERVICE_ROLE_KEY`)
+   - *(Optional)* If you prefer direct PostgreSQL connections, copy your connection string from **Project Settings -> Database** (`DATABASE_URL`).
 
-Although a very convenient deployment method is provided, when deploying to a public server, I still strongly recommend that you take some security measures:
+### Step 2: Configure Cloudflare R2 Object Storage
 
-1. Configure strong passwords in `.env`, especially the database password and Token key, and spend 5 minutes configuring [Cloudflare Turnstile's free CAPTCHA](https://developers.cloudflare.com/turnstile/get-started/#implementation) to prevent the system from being brute-forced.
-2. It is recommended to host the domain name on Cloudflare and turn on the traffic proxy to get free HTTPS encryption and global CDN services.
+1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/), go to **R2 Object Storage**, and create a bucket (e.g., `couple-wish`).
+2. Connect R2 using either of the following methods:
+   - **Option A (Recommended - Native R2 Binding)**: In your Cloudflare Pages project under **Settings -> Functions -> R2 bucket bindings**, add a binding with variable name `R2_BUCKET` pointing to your R2 bucket.
+   - **Option B (S3 API Credentials)**: Click **Manage R2 API Tokens** in the R2 dashboard, create a token with **Object Read & Write** permissions, and note down `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`.
+3. *(Optional)* If your R2 bucket has a custom domain or public bucket URL enabled, set it as `R2_PUBLIC_URL`. If left empty, media files are served automatically via the built-in `/uploads/*` Cloudflare Pages Function.
 
-## Local Development (Without Docker)
+### Step 3: Deploy to Cloudflare Pages
 
-1. Ensure Node.js and a running MySQL instance are installed.
-2. Make a copy of `.env.example`, rename it to `.env`, and modify the configuration according to your needs.
-   ```text
-   DB_HOST="your_db_address"                     # Database address
-   DB_USER="your_db_user"                        # Database user
-   DB_PASSWORD="your_db_password"                # Database password
-   DB_NAME="your_db_name"                        # Database name
-   JWT_SECRET="your_jwt_key"                     # Secret key for authentication encryption
-   BACKUP_PASSWORD="your_secure_backup_password" # Password for extracting the backup package
+1. In the Cloudflare Dashboard, go to **Workers & Pages -> Create application -> Pages -> Connect to Git** and select your repository (`serverless` branch).
+2. Configure the build settings:
+   - **Framework preset**: `Vite`
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+3. Add the required environment variables under **Settings -> Environment variables** (see the table below) and deploy.
 
-   VITE_TURNSTILE_SITE_KEY="your_cloudflare_turnstile_sitekey"  # (Optional) Cloudflare Turnstile Site Key
-   TURNSTILE_SECRET_KEY="your_cloudflare_turnstile_secret_key"  # (Optional) Cloudflare Turnstile Secret Key
+## Environment Variables on Cloudflare Pages
+
+Configure the following variables in your Cloudflare Pages project under **Settings -> Environment variables**:
+
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `SUPABASE_URL` | Yes | Supabase project URL (e.g., `https://xyzcompany.supabase.co`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase `service_role` secret key (or `SUPABASE_KEY`) |
+| `DATABASE_URL` | Optional | Direct PostgreSQL connection string if not using the Supabase HTTP API |
+| `R2_ACCOUNT_ID` | Yes* | Cloudflare Account ID (required if not using native `R2_BUCKET` binding) |
+| `R2_ACCESS_KEY_ID` | Yes* | Cloudflare R2 S3 API Access Key ID |
+| `R2_SECRET_ACCESS_KEY` | Yes* | Cloudflare R2 S3 API Secret Access Key |
+| `R2_BUCKET_NAME` | Yes* | Cloudflare R2 bucket name |
+| `R2_PUBLIC_URL` | Optional | Public access URL for the R2 bucket (if left empty, media is served via the built-in `/uploads/*` Cloudflare Function) |
+| `JWT_SECRET` | Yes | Secret key for signing and verifying JWT authentication tokens |
+| `BACKUP_PASSWORD` | Yes | Password for encrypting and decrypting data backup ZIP archives |
+| `VITE_TURNSTILE_SITE_KEY` | Optional | Cloudflare Turnstile Site Key (enabled on Web browser access; automatically disabled on Mobile) |
+| `TURNSTILE_SECRET_KEY` | Optional | Cloudflare Turnstile Secret Key (verified by backend for Web requests) |
+| `VITE_API_BASE_URL` | Optional | Backend API domain for standalone mobile APK builds (e.g., `https://couple-wish.pages.dev`) |
+
+> **Note**: If you bind your R2 bucket directly as `R2_BUCKET` under **Settings -> Functions -> R2 bucket bindings** in Cloudflare Pages, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` are optional.
+
+## Android Mobile App Build (Capacitor & GitLab CI/CD)
+
+This project is configured with [Capacitor](https://capacitorjs.com/) (`capacitor.config.ts`) to package the web application into a native Android APK. When running inside the mobile app, Cloudflare Turnstile is automatically disabled and API requests are routed to `VITE_API_BASE_URL`.
+
+### Option 1: Automated APK Build via GitLab CI/CD
+
+The repository includes a complete `.gitlab-ci.yml` pipeline that automatically builds the Android APK when pushed to `serverless` (or any branch/tag):
+
+1. **`build_web` stage**: Installs dependencies with Node.js 20 and runs `npm run build` to produce the `dist/` bundle.
+2. **`build_apk` stage**: Initializes/syncs the Capacitor Android project (`npx cap sync android`), configures `AndroidManifest.xml` permissions, runs `./gradlew assembleDebug`, and outputs `couple-wish.apk`.
+
+**How to use**:
+1. In your GitLab project, go to **Settings -> CI/CD -> Variables** and set `VITE_API_BASE_URL` to your deployed Cloudflare Pages URL (e.g., `https://couple-wish.pages.dev`).
+2. Push to the repository or trigger a pipeline manually.
+3. Once the pipeline finishes, download `couple-wish.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) from the `build_apk` job artifacts.
+
+### Option 2: Local Manual APK Build
+
+1. Ensure Node.js, JDK 17/21, and the Android SDK are installed on your machine.
+2. Copy `.env.example` to `.env` and set your backend URL:
+   ```env
+   VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
    ```
-3. Run `npm install` to install all dependencies.
-4. Run `npm run dev` to start the development server. The database and related tables will be automatically created upon startup.
+3. Install dependencies and build the frontend:
+   ```bash
+   npm install
+   npm run build
+   ```
+4. Add and sync the Android project:
+   ```bash
+   npx cap add android
+   npx cap sync android
+   ```
+5. Build the debug APK:
+   ```bash
+   cd android && ./gradlew assembleDebug
+   ```
+   The compiled APK will be generated at `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## Local Development
+
+1. Copy `.env.example` to `.env` and fill in your Supabase and Cloudflare R2 credentials.
+2. Run `npm install` to install all dependencies.
+3. Run `npm run dev` to start the local development server.
 
 ## License
 

@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { Copy, Check, HeartHandshake } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
+import { apiFetch } from "../lib/api";
 
 export default function Setup() {
   const { appUser, token, refreshUser } = useAuth();
@@ -62,7 +63,7 @@ export default function Setup() {
     setError("");
 
     try {
-      const res = await fetch('/api/users/pair', {
+      const res = await apiFetch('/api/users/pair', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -86,9 +87,9 @@ export default function Setup() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 font-sans relative">
+    <div className="min-h-screen flex items-center justify-center bg-sand-50 px-4 py-8 pt-safe pb-safe font-sans relative">
       <LanguageToggle />
-      <div className="bg-white p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-md">
+      <div className="bg-white p-6 sm:p-8 border border-sand-200 rounded-3xl shadow-sm w-full max-w-md">
         <div className="flex flex-col items-center mb-8 text-center">
           <div className="w-16 h-16 bg-tan-500 rounded-full flex items-center justify-center text-white font-serif italic text-3xl mb-4">
             W

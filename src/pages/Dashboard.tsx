@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { Heart, Clock, DollarSign } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useTranslation } from "react-i18next";
+import { apiFetch } from "../lib/api";
 
 export default function Dashboard() {
   const { appUser, token } = useAuth();
@@ -18,14 +19,15 @@ export default function Dashboard() {
   useEffect(() => {
     if (!appUser?.uid || !token) return;
 
-    fetch('/api/wishes', {
+    apiFetch('/api/wishes', {
       headers: { 'Authorization': `Bearer ${token}` }
     })
       .then(res => res.json())
       .then(data => {
+        const list = Array.isArray(data) ? data : [];
         const myW = [];
         const partnerW = [];
-        for (const w of data) {
+        for (const w of list) {
           if (w.creatorId === appUser.uid) myW.push(w);
           else partnerW.push(w);
         }
@@ -46,7 +48,10 @@ export default function Dashboard() {
         setPartnerWishes(partnerW);
         setLoading(false);
       })
-      .catch(console.error);
+      .catch(err => {
+        console.error(err);
+        setLoading(false);
+      });
 
   }, [appUser, token]);
 
@@ -61,7 +66,7 @@ export default function Dashboard() {
       <div className="flex gap-4 border-b border-sand-200">
         <button
           className={cn(
-            "pb-3 text-sm font-bold uppercase tracking-widest transition-colors relative",
+            "flex-1 sm:flex-none pb-3 text-sm font-bold uppercase tracking-widest transition-colors relative text-center",
             activeTab === "partner" ? "text-brown-800" : "text-sand-700 hover:text-brown-900"
           )}
           onClick={() => setActiveTab("partner")}
@@ -73,7 +78,7 @@ export default function Dashboard() {
         </button>
         <button
           className={cn(
-            "pb-3 text-sm font-bold uppercase tracking-widest transition-colors relative",
+            "flex-1 sm:flex-none pb-3 text-sm font-bold uppercase tracking-widest transition-colors relative text-center",
             activeTab === "mine" ? "text-brown-800" : "text-sand-700 hover:text-brown-900"
           )}
           onClick={() => setActiveTab("mine")}

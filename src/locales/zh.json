@@ -173,5 +173,12 @@
   "reset_recovery_key_warning": "重置后旧的恢复密钥将立即失效，确定要重置吗？",
   "cancel": "取消",
   "new_recovery_key_is": "你的新恢复密钥是：",
-  "please_save_securely": "请妥善保存。"
+  "please_save_securely": "请妥善保存。",
+  "server_url": "服务器地址",
+  "server_url_placeholder": "https://your-couple-wish.pages.dev",
+  "server_url_saved": "服务器地址已保存",
+  "configure_server": "服务器设置",
+  "passwords_dont_match": "两次输入的密码不一致",
+  "creator_only_fulfill": "只有许愿人可以确认心愿已实现",
+  "send_code_to_partner": "请将以下验证码发送给伴侣："
 }

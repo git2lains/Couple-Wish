@@ -1,5 +1,5 @@
 import express from 'express';
-import pool from '../db';
+import { db } from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
 
 const router = express.Router();
@@ -7,18 +7,11 @@ const router = express.Router();
 router.get('/', authenticateToken, async (req: AuthRequest, res) => {
   const userId = req.user.uid;
   try {
-    const [userResult]: any = await pool.query('SELECT partnerId FROM users WHERE id = ?', [userId]);
-    const partnerId = userResult[0]?.partnerId;
+    const user = await db.getUserById(userId);
+    const partnerId = user?.partnerId;
 
-    let params: any[] = [userId];
-    let query = 'SELECT * FROM wishes WHERE creatorId = ?';
-    if (partnerId) {
-      query = 'SELECT * FROM wishes WHERE creatorId = ? OR creatorId = ?';
-      params.push(partnerId);
-    }
-    const [wishes]: any[] = await pool.query(query, params);
+    const wishes = await db.getWishesForUsers(partnerId ? [userId, partnerId] : [userId]);
 
-    // Compute stats
     let partnerTime = 0;
     let partnerCost = 0;
     let fulfilledForMe = 0;
@@ -30,14 +23,18 @@ router.get('/', authenticateToken, async (req: AuthRequest, res) => {
     wishes.forEach((w: any) => {
       if (w.status === 'fulfilled') {
         if (w.creatorId === userId) {
-          // My wish was fulfilled (by partner)
-          partnerTime += w.actualTime != null ? w.actualTime : (w.estimatedTime || 0);
-          partnerCost += w.actualCost != null ? parseFloat(w.actualCost) : (parseFloat(w.estimatedCost) || 0);
+          partnerTime += w.actualTime != null ? Number(w.actualTime) : Number(w.estimatedTime || 0);
+          partnerCost +=
+            w.actualCost != null
+              ? parseFloat(String(w.actualCost))
+              : parseFloat(String(w.estimatedCost || 0));
           fulfilledForMe += 1;
         } else if (w.creatorId === partnerId) {
-          // Partner's wish was fulfilled (by me)
-          myTime += w.actualTime != null ? w.actualTime : (w.estimatedTime || 0);
-          myCost += w.actualCost != null ? parseFloat(w.actualCost) : (parseFloat(w.estimatedCost) || 0);
+          myTime += w.actualTime != null ? Number(w.actualTime) : Number(w.estimatedTime || 0);
+          myCost +=
+            w.actualCost != null
+              ? parseFloat(String(w.actualCost))
+              : parseFloat(String(w.estimatedCost || 0));
           fulfilledByMe += 1;
         }
       }
@@ -49,7 +46,7 @@ router.get('/', authenticateToken, async (req: AuthRequest, res) => {
       fulfilledForMe,
       myTime,
       myCost,
-      fulfilledByMe
+      fulfilledByMe,
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });

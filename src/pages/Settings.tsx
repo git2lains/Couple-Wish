@@ -4,6 +4,7 @@ import { useDialog } from "../context/DialogContext";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { Settings as SettingsIcon, Download, Upload, Lock, ShieldCheck, ArrowLeft, Key } from "lucide-react";
+import { apiFetch } from "../lib/api";
 
 export default function Settings() {
   const { appUser, token } = useAuth();
@@ -27,7 +28,7 @@ export default function Settings() {
       return;
     }
     try {
-      const res = await fetch("/api/auth/password", {
+      const res = await apiFetch("/api/auth/password", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -54,7 +55,7 @@ export default function Settings() {
     setExporting(true);
     await showAlert(t("export_started") || "Export started. Your browser will download the backup soon.");
     try {
-      const res = await fetch("/api/users/export", {
+      const res = await apiFetch("/api/users/export", {
         headers: { "Authorization": `Bearer ${token}` }
       });
       if (!res.ok) throw new Error("Failed to export.");
@@ -81,7 +82,7 @@ export default function Settings() {
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await fetch("/api/users/import", {
+      const res = await apiFetch("/api/users/import", {
         method: "POST",
         headers: {
           "Authorization": `Bearer ${token}`
@@ -110,7 +111,7 @@ export default function Settings() {
     if (!confirm) return;
 
     try {
-      const res = await fetch("/api/auth/recovery-key/generate", {
+      const res = await apiFetch("/api/auth/recovery-key/generate", {
         method: "POST",
         headers: { "Authorization": `Bearer ${token}` }
       });

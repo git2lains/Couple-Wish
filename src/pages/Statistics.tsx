@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { useDialog } from "../context/DialogContext";
 import { Heart, Clock, DollarSign, Target, Award, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { apiFetch } from "../lib/api";
 
 export default function Statistics() {
   const { appUser, token } = useAuth();
@@ -26,7 +27,7 @@ export default function Statistics() {
 
     const fetchStats = async () => {
       try {
-        const res = await fetch('/api/statistics', {
+        const res = await apiFetch('/api/statistics', {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         if (res.ok) {

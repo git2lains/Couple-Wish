@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Couple Wish</string>
+    <string name="title_activity_main">Couple Wish</string>
+    <string name="package_name">com.couplewish.app</string>
+    <string name="custom_url_scheme">com.couplewish.app</string>
+</resources>

@@ -11,9 +11,12 @@ export function LanguageToggle() {
   };
 
   return (
-    <button onClick={toggleLanguage} className="absolute top-4 right-4 bg-white/50 hover:bg-white/80 backdrop-blur-sm p-2 rounded-full text-sand-700 hover:text-brown-800 flex items-center gap-1 text-sm font-medium transition-colors shadow-sm">
-      <Globe className="w-5 h-5" />
-      {i18n.language === 'en' ? '中文' : 'EN'}
+    <button
+      onClick={toggleLanguage}
+      className="fixed top-4 right-4 z-20 mt-safe bg-white/80 hover:bg-white active:scale-95 backdrop-blur-sm px-3 py-2 rounded-full text-sand-700 hover:text-brown-800 flex items-center gap-1.5 text-sm font-medium transition-all shadow-sm border border-sand-200/60"
+    >
+      <Globe className="w-4 h-4 sm:w-5 sm:h-5" />
+      <span>{i18n.language === 'en' ? '中文' : 'EN'}</span>
     </button>
   );
 }
