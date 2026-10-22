@@ -45,11 +45,14 @@
 
 ### 第二步：配置 Cloudflare R2 对象存储
 
-1. 登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，进入 **R2 Object Storage** 并创建一个存储桶（例如命名为 `couple-wish`）。
-2. 您可以使用以下任意一种方式连接 R2：
-   - **方式 A（推荐，原生绑定）**：在 Cloudflare Pages 项目的 **Settings -> Functions -> R2 bucket bindings** 中添加绑定，变量名设为 `R2_BUCKET`，指向您创建的存储桶。
-   - **方式 B（S3 API 密钥）**：在 R2 控制台右上角点击 **Manage R2 API Tokens**，创建一个具有 **对象读写（Object Read & Write）** 权限的令牌，记录下 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` 和 `R2_BUCKET_NAME`。
-3. *(可选)* 如果您为 R2 存储桶配置了公开访问域名，可将其配置到 `R2_PUBLIC_URL`；如果留空，系统会自动通过内置的 `/uploads/*` Cloudflare Function 代理读取媒体文件。
+1. 登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，进入 **R2 Object Storage** 并创建一个存储桶（桶名自选，例如 `couple-wish`）。
+2. 您可以使用以下任意一种方式连接 R2（**均需在 Cloudflare Pages 控制台配置**）：
+   - **方式 A（推荐，原生绑定）**：在 Cloudflare Pages 项目的 **Settings -> Functions -> R2 bucket bindings** 中添加绑定，变量名设为 `R2_BUCKET`，并选择您创建的存储桶。
+   - **方式 B（S3 API 密钥）**：在 R2 控制台右上角点击 **Manage R2 API Tokens**，创建一个具有 **对象读写（Object Read & Write）** 权限的令牌，然后在 **Settings -> Environment variables** 中填入 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` 和 `R2_BUCKET_NAME`。
+3. *(可选)* **桶路径**：如需把媒体文件存放在桶的子目录下（例如 `media/`），在 **Settings -> Environment variables** 中设置 `R2_BUCKET_PATH=media`；留空则存放于桶根目录。
+4. *(可选)* 如果您为 R2 存储桶配置了公开访问域名，可将其配置到 `R2_PUBLIC_URL`；如果留空，系统会自动通过内置的 `/uploads/*` Cloudflare Function 代理读取媒体文件。
+
+> **注意**：本项目的 `wrangler.toml` **刻意不声明任何环境变量与 R2 绑定**。一旦在 `wrangler.toml` 中声明，Cloudflare Pages 控制台的环境变量页面会被锁定为只读状态（仅机密变量可编辑），您将无法自行配置 Supabase 凭据、R2 桶名称与桶路径。所有配置请一律在 Dashboard 中完成。
 
 ### 第三步：部署到 Cloudflare Pages
 
@@ -59,6 +62,8 @@
    - **Build command**：`npm run build`
    - **Build output directory**：`dist`
 3. 在 **Settings -> Environment variables** 中配置以下环境变量（见下表），然后触发部署即可。
+
+> `wrangler.toml` 有意不包含 `[vars]` 段与 `[[r2_buckets]]` 绑定，以确保控制台的环境变量页面对本项目所有用户保持完全可编辑。
 
 ## Cloudflare Pages 环境变量说明
 
@@ -73,7 +78,8 @@
 | `R2_ACCOUNT_ID` | 必填* | Cloudflare 账户 ID（若未配置原生 `R2_BUCKET` 绑定则必填） |
 | `R2_ACCESS_KEY_ID` | 必填* | Cloudflare R2 S3 API Access Key ID |
 | `R2_SECRET_ACCESS_KEY` | 必填* | Cloudflare R2 S3 API Secret Access Key |
-| `R2_BUCKET_NAME` | 必填* | Cloudflare R2 存储桶名称 |
+| `R2_BUCKET_NAME` | 必填* | Cloudflare R2 存储桶名称（桶名自选） |
+| `R2_BUCKET_PATH` | 可选 | 桶内存储路径（对象前缀），例如 `media` 表示存放在 `media/<文件>`；留空则存放于桶根目录 |
 | `R2_PUBLIC_URL` | 可选 | R2 存储桶公开访问域名（若留空，媒体文件将通过内置的 `/uploads/*` Cloudflare Function 提供访问） |
 | `JWT_SECRET` | 必填 | JWT 身份认证签名加密密钥（请设置高强度随机字符串） |
 | `BACKUP_PASSWORD` | 必填 | 数据备份导出与导入 ZIP 包的加密/解密密码 |

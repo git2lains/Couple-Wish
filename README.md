@@ -44,11 +44,14 @@ This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, e
 
 ### Step 2: Configure Cloudflare R2 Object Storage
 
-1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/), go to **R2 Object Storage**, and create a bucket (e.g., `couple-wish`).
-2. Connect R2 using either of the following methods:
-   - **Option A (Recommended - Native R2 Binding)**: In your Cloudflare Pages project under **Settings -> Functions -> R2 bucket bindings**, add a binding with variable name `R2_BUCKET` pointing to your R2 bucket.
-   - **Option B (S3 API Credentials)**: Click **Manage R2 API Tokens** in the R2 dashboard, create a token with **Object Read & Write** permissions, and note down `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`.
-3. *(Optional)* If your R2 bucket has a custom domain or public bucket URL enabled, set it as `R2_PUBLIC_URL`. If left empty, media files are served automatically via the built-in `/uploads/*` Cloudflare Pages Function.
+1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com/), go to **R2 Object Storage**, and create a bucket (choose any name, e.g. `couple-wish`).
+2. Connect R2 using either of the following methods (**both are configured in the Cloudflare Pages dashboard**):
+   - **Option A (Recommended - Native R2 Binding)**: In your Cloudflare Pages project under **Settings -> Functions -> R2 bucket bindings**, add a binding with variable name `R2_BUCKET` and pick your bucket.
+   - **Option B (S3 API Credentials)**: Click **Manage R2 API Tokens** in the R2 dashboard, create a token with **Object Read & Write** permissions, then set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET_NAME` under **Settings -> Environment variables**.
+3. *(Optional)* **Bucket path**: to store media inside a sub-directory of the bucket (e.g. `media/`), set `R2_BUCKET_PATH=media` under **Settings -> Environment variables**; leave it empty to store objects at the bucket root.
+4. *(Optional)* If your R2 bucket has a custom domain or public bucket URL enabled, set it as `R2_PUBLIC_URL`. If left empty, media files are served automatically via the built-in `/uploads/*` Cloudflare Pages Function.
+
+> **Note**: this project's `wrangler.toml` deliberately declares **no environment variables and no R2 buckets**. Declaring them in `wrangler.toml` locks the Cloudflare Pages dashboard into read-only mode (only secrets stay editable), which would prevent you from configuring your own Supabase credentials, R2 bucket name and bucket path. Configure everything from the dashboard instead.
 
 ### Step 3: Deploy to Cloudflare Pages
 
@@ -58,6 +61,8 @@ This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, e
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
 3. Add the required environment variables under **Settings -> Environment variables** (see the table below) and deploy.
+
+> `wrangler.toml` intentionally contains no `[vars]` section and no `[[r2_buckets]]` binding, so that the dashboard stays fully editable for every user of this project.
 
 ## Environment Variables on Cloudflare Pages
 
@@ -72,7 +77,8 @@ Configure the following variables in your Cloudflare Pages project under **Setti
 | `R2_ACCOUNT_ID` | Yes* | Cloudflare Account ID (required if not using native `R2_BUCKET` binding) |
 | `R2_ACCESS_KEY_ID` | Yes* | Cloudflare R2 S3 API Access Key ID |
 | `R2_SECRET_ACCESS_KEY` | Yes* | Cloudflare R2 S3 API Secret Access Key |
-| `R2_BUCKET_NAME` | Yes* | Cloudflare R2 bucket name |
+| `R2_BUCKET_NAME` | Yes* | Cloudflare R2 bucket name (choose your own) |
+| `R2_BUCKET_PATH` | Optional | Path (object prefix) inside the bucket, e.g. `media` stores objects under `media/<file>`; empty means the bucket root |
 | `R2_PUBLIC_URL` | Optional | Public access URL for the R2 bucket (if left empty, media is served via the built-in `/uploads/*` Cloudflare Function) |
 | `JWT_SECRET` | Yes | Secret key for signing and verifying JWT authentication tokens |
 | `BACKUP_PASSWORD` | Yes | Password for encrypting and decrypting data backup ZIP archives |

@@ -44,6 +44,25 @@ export function guessContentType(key: string): string {
   }
 }
 
+/**
+ * Optional path (prefix) inside the bucket where media objects are stored,
+ * e.g. `R2_BUCKET_PATH=media` stores objects under `media/<key>`.
+ */
+export function getBucketPath(env: any): string {
+  const raw = getEnv(env, 'R2_BUCKET_PATH');
+  if (!raw) return '';
+  return `${raw.replace(/^\/+/, '').replace(/\/+$/, '')}/`;
+}
+
+/**
+ * Prefixes an object key with the configured bucket path (idempotent).
+ */
+export function applyBucketPath(env: any, key: string): string {
+  const prefix = getBucketPath(env);
+  if (!prefix || !key) return key;
+  return key.startsWith(prefix) ? key : `${prefix}${key}`;
+}
+
 export function extractR2Key(env: any, keyOrUrl: string): string {
   if (!keyOrUrl) return '';
   let cleaned = keyOrUrl.trim();
@@ -78,9 +97,9 @@ function getS3Config(env: any) {
   const rawEndpoint = getEnv(env, 'R2_ENDPOINT') || (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : undefined);
   const accessKeyId = getEnv(env, 'R2_ACCESS_KEY_ID');
   const secretAccessKey = getEnv(env, 'R2_SECRET_ACCESS_KEY');
-  const bucketName = getEnv(env, 'R2_BUCKET_NAME') || 'couple-wish';
+  const bucketName = getEnv(env, 'R2_BUCKET_NAME');
 
-  if (!rawEndpoint || !accessKeyId || !secretAccessKey) {
+  if (!rawEndpoint || !accessKeyId || !secretAccessKey || !bucketName) {
     return null;
   }
 
@@ -112,20 +131,21 @@ export async function uploadToR2(
   data: Uint8Array | ArrayBuffer,
   contentType?: string
 ): Promise<string> {
-  const cleanKey = extractR2Key(env, key) || key.replace(/^\/+/, '');
+  const objectKey = extractR2Key(env, key) || key.replace(/^\/+/, '');
+  const storageKey = applyBucketPath(env, objectKey);
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-  const mimeType = contentType || guessContentType(cleanKey);
+  const mimeType = contentType || guessContentType(objectKey);
 
   // 1. Native Cloudflare R2 Bucket binding
   if (env?.R2_BUCKET && typeof env.R2_BUCKET.put === 'function') {
-    await env.R2_BUCKET.put(cleanKey, bytes, {
+    await env.R2_BUCKET.put(storageKey, bytes, {
       httpMetadata: { contentType: mimeType },
     });
   } else {
     // 2. S3-compatible REST API via aws4fetch
     const s3 = getS3Config(env);
     if (s3) {
-      const objectUrl = s3.buildObjectUrl(cleanKey);
+      const objectUrl = s3.buildObjectUrl(storageKey);
       const res = await s3.client.fetch(objectUrl, {
         method: 'PUT',
         headers: {
@@ -139,15 +159,15 @@ export async function uploadToR2(
       }
     } else {
       // 3. In-memory fallback if neither binding nor S3 credentials are configured
-      memoryStore.set(cleanKey, { data: bytes, contentType: mimeType });
+      memoryStore.set(storageKey, { data: bytes, contentType: mimeType });
     }
   }
 
   const publicUrl = getEnv(env, 'R2_PUBLIC_URL');
   if (publicUrl) {
-    return `${publicUrl.replace(/\/+$/, '')}/${cleanKey}`;
+    return `${publicUrl.replace(/\/+$/, '')}/${storageKey}`;
   }
-  return `/uploads/${cleanKey}`;
+  return `/uploads/${objectKey}`;
 }
 
 export async function getFromR2(
@@ -155,15 +175,16 @@ export async function getFromR2(
   keyOrUrl: string
 ): Promise<{ data: Uint8Array; contentType: string } | null> {
   if (!keyOrUrl) return null;
-  const cleanKey = extractR2Key(env, keyOrUrl);
-  if (!cleanKey) return null;
+  const objectKey = extractR2Key(env, keyOrUrl);
+  if (!objectKey) return null;
+  const storageKey = applyBucketPath(env, objectKey);
 
   // 1. Native Cloudflare R2 Bucket binding
   if (env?.R2_BUCKET && typeof env.R2_BUCKET.get === 'function') {
-    const object = await env.R2_BUCKET.get(cleanKey);
+    const object = await env.R2_BUCKET.get(storageKey);
     if (object) {
       const ab = await object.arrayBuffer();
-      const contentType = object.httpMetadata?.contentType || guessContentType(cleanKey);
+      const contentType = object.httpMetadata?.contentType || guessContentType(objectKey);
       return {
         data: new Uint8Array(ab),
         contentType,
@@ -174,11 +195,11 @@ export async function getFromR2(
   // 2. S3-compatible REST API via aws4fetch
   const s3 = getS3Config(env);
   if (s3) {
-    const objectUrl = s3.buildObjectUrl(cleanKey);
+    const objectUrl = s3.buildObjectUrl(storageKey);
     const res = await s3.client.fetch(objectUrl, { method: 'GET' });
     if (res.ok) {
       const ab = await res.arrayBuffer();
-      const contentType = res.headers.get('content-type') || guessContentType(cleanKey);
+      const contentType = res.headers.get('content-type') || guessContentType(objectKey);
       return {
         data: new Uint8Array(ab),
         contentType,
@@ -187,7 +208,7 @@ export async function getFromR2(
   }
 
   // 3. Check in-memory store
-  const mem = memoryStore.get(cleanKey);
+  const mem = memoryStore.get(storageKey);
   if (mem) {
     return mem;
   }
@@ -198,7 +219,7 @@ export async function getFromR2(
     keyOrUrl.startsWith('http://') || keyOrUrl.startsWith('https://')
       ? keyOrUrl
       : publicUrl
-      ? `${publicUrl.replace(/\/+$/, '')}/${cleanKey}`
+      ? `${publicUrl.replace(/\/+$/, '')}/${storageKey}`
       : null;
 
   if (fetchUrl) {
@@ -206,7 +227,7 @@ export async function getFromR2(
       const res = await fetch(fetchUrl);
       if (res.ok) {
         const ab = await res.arrayBuffer();
-        const contentType = res.headers.get('content-type') || guessContentType(cleanKey);
+        const contentType = res.headers.get('content-type') || guessContentType(objectKey);
         return {
           data: new Uint8Array(ab),
           contentType,
@@ -222,23 +243,24 @@ export async function getFromR2(
 
 export async function deleteFromR2(env: any, keyOrUrl: string): Promise<void> {
   if (!keyOrUrl) return;
-  const cleanKey = extractR2Key(env, keyOrUrl);
-  if (!cleanKey) return;
+  const objectKey = extractR2Key(env, keyOrUrl);
+  if (!objectKey) return;
+  const storageKey = applyBucketPath(env, objectKey);
 
   // 1. Native Cloudflare R2 Bucket binding
   if (env?.R2_BUCKET && typeof env.R2_BUCKET.delete === 'function') {
-    await env.R2_BUCKET.delete(cleanKey);
+    await env.R2_BUCKET.delete(storageKey);
     return;
   }
 
   // 2. S3-compatible REST API via aws4fetch
   const s3 = getS3Config(env);
   if (s3) {
-    const objectUrl = s3.buildObjectUrl(cleanKey);
+    const objectUrl = s3.buildObjectUrl(storageKey);
     await s3.client.fetch(objectUrl, { method: 'DELETE' });
     return;
   }
 
   // 3. In-memory fallback
-  memoryStore.delete(cleanKey);
+  memoryStore.delete(storageKey);
 }
