@@ -15,7 +15,8 @@
     "lint": "tsc --noEmit",
     "cap:sync": "npm run build && cap sync android",
     "cap:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
-    "build:apk": "node scripts/build-apk.mjs"
+    "build:apk": "node scripts/build-apk.mjs",
+    "setup:android": "node scripts/setup-android-sdk.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.3",

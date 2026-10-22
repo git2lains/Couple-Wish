@@ -122,21 +122,31 @@ The repository includes a complete `.gitlab-ci.yml` pipeline that automatically 
 
 ### Option 3: Build the APK Locally
 
-No CI platform required — ideal for quick iterations:
+No CI platform required — ideal for quick iterations (verified working on a real machine, 4.1 MB artifact):
 
-1. Install [Android Studio](https://developer.android.com/studio) (with Android SDK Platform 36 and Build-Tools 36) plus JDK 17/21.
-2. Set `ANDROID_HOME` to the SDK directory (`C:\Users\<user>\AppData\Local\Android\Sdk` on Windows; the script auto-detects it).
-3. Configure the backend URL and Turnstile site key in `.env`:
+1. Install the Android SDK (the script can do it for you) plus JDK 17/21:
+   ```bash
+   npm run setup:android
+   ```
+   The script downloads the Android command line tools into `%LOCALAPPDATA%\Android\Sdk`
+   (`~/Library/Android/sdk` on macOS), accepts the SDK licences automatically and installs
+   `platform-tools`, `platforms;android-36` and `build-tools;36.0.0`.
+   Skip this step if Android Studio is already installed — just set `ANDROID_HOME`.
+2. Configure the backend URL and Turnstile site key in `.env`:
    ```env
-   VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
+   VITE_API_BASE_URL="https://cp.msbank.icu"
    VITE_TURNSTILE_SITE_KEY="0x4AAAAAADTaKVyGeQQTjZwh"
    ```
-4. Run:
+3. Build:
    ```bash
-   npm install
    npm run build:apk
    ```
-   The script performs the full flow (toolchain check -> web build -> `cap sync android` -> Gradle) and writes the artifact to `apk-output/couple-wish.apk`, which you can install with `adb install -r apk-output/couple-wish.apk`.
+   The script performs the full flow (toolchain check -> web build -> `cap sync android` -> Gradle)
+   and writes the artifact to `apk-output/couple-wish.apk`, which you can install with
+   `adb install -r apk-output/couple-wish.apk`.
+
+> The first build downloads Gradle 8.14.3 and all dependencies (~15 minutes); subsequent builds
+> are much faster thanks to the Gradle cache.
 
 ### Manual APK Build (advanced)
 

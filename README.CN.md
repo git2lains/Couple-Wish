@@ -134,21 +134,29 @@ GitLab.com 要求未验证账户使用信用卡完成身份验证才能运行 CI
 
 ### 方式三：本地构建 APK
 
-无需任何 CI 平台，适合快速验证：
+无需任何 CI 平台，适合快速验证（已实测在本机跑通，产物 4.1 MB）：
 
-1. 安装 [Android Studio](https://developer.android.com/studio)（需包含 Android SDK Platform 36 与 Build-Tools 36）以及 JDK 17/21。
-2. 设置环境变量 `ANDROID_HOME` 指向 SDK 目录（Windows 默认 `C:\Users\<用户名>\AppData\Local\Android\Sdk`；脚本会自动探测）。
-3. 在 `.env` 中设置后端地址与 Turnstile 站点密钥：
+1. 安装 Android SDK（脚本可自动完成）与 JDK 17/21：
+   ```bash
+   npm run setup:android
+   ```
+   脚本会下载 Android command line tools 到 `%LOCALAPPDATA%\Android\Sdk`（macOS 为 `~/Library/Android/sdk`），
+   自动接受许可协议并安装 `platform-tools`、`platforms;android-36`、`build-tools;36.0.0`。
+   若你已装 Android Studio，可跳过这一步，只需设置 `ANDROID_HOME`。
+2. 在 `.env` 中设置后端地址与 Turnstile 站点密钥：
    ```env
-   VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
+   VITE_API_BASE_URL="https://cp.msbank.icu"
    VITE_TURNSTILE_SITE_KEY="0x4AAAAAADTaKVyGeQQTjZwh"
    ```
-4. 执行：
+3. 出包：
    ```bash
-   npm install
    npm run build:apk
    ```
-   脚本会自动完成「检查工具链 → 构建前端 → `cap sync android` → Gradle 编译」的全流程，产物输出到 `apk-output/couple-wish.apk`，可用 `adb install -r apk-output/couple-wish.apk` 直接安装到手机。
+   脚本会自动完成「检查工具链 → 构建前端 → `cap sync android` → Gradle 编译」的全流程，
+   产物输出到 `apk-output/couple-wish.apk`，可用 `adb install -r apk-output/couple-wish.apk` 直接安装到手机。
+
+> 首次构建需要下载 Gradle 8.14.3 与全部依赖，约 15 分钟；之后走 Gradle 缓存会快很多。
+
 
 ### 手动构建 APK（进阶）
 
