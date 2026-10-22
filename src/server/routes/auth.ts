@@ -4,7 +4,7 @@ import { signJwt } from '../jwt';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
-import { verifyTurnstileToken } from '../worker-app';
+import { verifyTurnstileTokenDetailed } from '../worker-app';
 import {
   generateRecoveryKey,
   getJwtTtlSeconds,
@@ -14,12 +14,8 @@ import {
   resolveJwtSecret,
   validatePassword,
 } from '../security/auth-utils';
-import {
-  getClientIp,
-  limitAuthAttempt,
-  limitCodeAttempt,
-  limitGenericRequest,
-} from '../security/rate-limit';
+import { getClientIp, limitAuthAttempt, limitCodeAttempt, limitGenericRequest } from '../security/rate-limit';
+import { isConfigError } from '../security/config';
 
 const router = express.Router();
 
@@ -44,15 +40,23 @@ const MAX_NICKNAME_LENGTH = 64;
 /**
  * Resolves the JWT secret or `null` when the server is misconfigured.
  * Never falls back to a default secret: the caller must answer with a 500.
+ *
+ * `lastConfigError` keeps the (safe) message of the failure so the caller
+ * can tell the operator exactly which variable is wrong.
  */
+let lastConfigError: string | null = null;
+
 function resolveSecretOrNull(): string | null {
   try {
-    return resolveJwtSecret(process.env);
+    const secret = resolveJwtSecret(process.env);
+    lastConfigError = null;
+    return secret;
   } catch (error: any) {
     console.error(
       '[auth] JWT secret is not configured correctly:',
       error?.message || error
     );
+    lastConfigError = isConfigError(error) ? error.message : null;
     return null;
   }
 }
@@ -118,17 +122,17 @@ router.post('/register', async (req, res) => {
 
     const jwtSecret = resolveSecretOrNull();
     if (!jwtSecret) {
-      return res.status(500).json({ error: 'Server misconfiguration' });
+      return res.status(500).json({ error: lastConfigError || 'Server misconfiguration' });
     }
 
-    const isTokenValid = await verifyTurnstileToken(
+    const captcha = await verifyTurnstileTokenDetailed(
       turnstileToken,
       process.env,
       req.headers,
       req.body
     );
-    if (!isTokenValid) {
-      return res.status(400).json({ error: 'CAPTCHA verification failed' });
+    if (!captcha.ok) {
+      return res.status(400).json({ error: captcha.reason });
     }
 
     if (!isValidEmail(email)) {
@@ -185,17 +189,17 @@ router.post('/login', async (req, res) => {
 
     const jwtSecret = resolveSecretOrNull();
     if (!jwtSecret) {
-      return res.status(500).json({ error: 'Server misconfiguration' });
+      return res.status(500).json({ error: lastConfigError || 'Server misconfiguration' });
     }
 
-    const isTokenValid = await verifyTurnstileToken(
+    const captcha = await verifyTurnstileTokenDetailed(
       turnstileToken,
       process.env,
       req.headers,
       req.body
     );
-    if (!isTokenValid) {
-      return res.status(400).json({ error: 'CAPTCHA verification failed' });
+    if (!captcha.ok) {
+      return res.status(400).json({ error: captcha.reason });
     }
 
     // Generic message for every failure so the response never reveals
@@ -292,13 +296,13 @@ router.post('/forgot-password/request', async (req, res) => {
       return;
     }
 
-    const isTokenValid = await verifyTurnstileToken(
+    const captcha = await verifyTurnstileTokenDetailed(
       turnstileToken,
       process.env,
       req.headers,
       req.body
     );
-    if (!isTokenValid) return res.status(400).json({ error: 'CAPTCHA verification failed' });
+    if (!captcha.ok) return res.status(400).json({ error: captcha.reason });
 
     if (!isValidEmail(email)) {
       return res.status(400).json({ error: 'Invalid email address' });

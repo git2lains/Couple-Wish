@@ -20,6 +20,36 @@ export class MissingConfigError extends Error {
 }
 
 /**
+ * Thrown when a configuration value is present but unusable (for example a
+ * JWT signing key that is shorter than the enforced minimum).
+ *
+ * The message is SAFE to return to the client: it names the variable and the
+ * rule it has to satisfy, but never contains the value itself. A deployment
+ * that is misconfigured this way is broken anyway, and an opaque
+ * "Internal server error" would leave the operator with no way to find the
+ * problem.
+ */
+export class ConfigError extends Error {
+  constructor(
+    public readonly key: string,
+    message: string
+  ) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+/** `true` when the error is a (safe to display) configuration problem. */
+export function isConfigError(error: any): boolean {
+  return (
+    error instanceof ConfigError ||
+    error instanceof MissingConfigError ||
+    error?.name === 'ConfigError' ||
+    error?.name === 'MissingConfigError'
+  );
+}
+
+/**
  * Reads a configuration value.
  *
  * Order of precedence:

@@ -16,6 +16,7 @@ import {
   generateRecoveryKey as authUtilsGenerateRecoveryKey,
   getJwtTtlSeconds,
   isValidEmail,
+  MIN_JWT_SECRET_LENGTH,
   normalizeEmail,
   randomNumericCode,
   resolveJwtSecret,
@@ -26,7 +27,12 @@ import {
   buildPreflightResponse,
   resolveRequestOrigin,
 } from './security/cors';
-import { getEnvFlag, MissingConfigError, readEnv as readConfigEnv } from './security/config';
+import {
+  getEnvFlag,
+  isConfigError,
+  MissingConfigError,
+  readEnv as readConfigEnv,
+} from './security/config';
 import {
   getClientIp,
   limitAuthAttempt,
@@ -126,17 +132,34 @@ export function isMobileRequest(
   return readHeader(headers, 'x-client-platform').toLowerCase() === 'mobile';
 }
 
-export async function verifyTurnstileToken(
+/**
+ * Result of a Turnstile verification.
+ *
+ * `reason` is SAFE to return to the client: it describes which of the two
+ * sides is misconfigured (a missing token vs. a rejected one) without
+ * revealing any secret. The Cloudflare `error-codes` are the authoritative
+ * hint for the operator - `invalid-input-secret` for example means the
+ * `TURNSTILE_SECRET_KEY` does not belong to the configured site key.
+ */
+export interface TurnstileResult {
+  ok: boolean;
+  reason: string;
+  errorCodes?: string[];
+}
+
+export async function verifyTurnstileTokenDetailed(
   token?: string,
   env?: any,
   headers?: Headers | Record<string, any>,
   body?: any
-): Promise<boolean> {
+): Promise<TurnstileResult> {
   const secretKey = getEnv(env, 'TURNSTILE_SECRET_KEY');
 
   // A token is the strongest proof: always verify it when one is present.
   if (token) {
-    if (!secretKey) return true; // CAPTCHA disabled entirely
+    if (!secretKey) {
+      return { ok: true, reason: 'CAPTCHA disabled (no TURNSTILE_SECRET_KEY configured)' };
+    }
     try {
       const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
         method: 'POST',
@@ -147,9 +170,27 @@ export async function verifyTurnstileToken(
       });
 
       const data: any = await response.json();
-      return Boolean(data.success);
-    } catch {
-      return false;
+      if (data?.success) {
+        return { ok: true, reason: 'CAPTCHA verified' };
+      }
+
+      const errorCodes: string[] = Array.isArray(data?.['error-codes'])
+        ? data['error-codes'].map((c: any) => String(c))
+        : [];
+
+      console.error('[turnstile] verification failed:', errorCodes.join(', ') || 'unknown');
+
+      return {
+        ok: false,
+        reason: describeTurnstileFailure(errorCodes),
+        errorCodes,
+      };
+    } catch (error: any) {
+      console.error('[turnstile] siteverify request failed:', error?.message || error);
+      return {
+        ok: false,
+        reason: 'CAPTCHA verification could not be completed. Please try again.',
+      };
     }
   }
 
@@ -157,11 +198,48 @@ export async function verifyTurnstileToken(
   // operator explicitly allows it.
   const allowNativeExemption = getEnvFlag(env, 'ALLOW_NATIVE_CAPTCHA_EXEMPTION', true);
   if (allowNativeExemption && headers && isMobileRequest(headers, body)) {
-    return true;
+    return { ok: true, reason: 'Native app (CAPTCHA exempt)' };
   }
 
-  if (!secretKey) return true; // CAPTCHA disabled entirely
-  return false;
+  if (!secretKey) {
+    return { ok: true, reason: 'CAPTCHA disabled (no TURNSTILE_SECRET_KEY configured)' };
+  }
+
+  return {
+    ok: false,
+    reason:
+      'CAPTCHA verification failed: no CAPTCHA token was sent. The Turnstile widget did not load - check that VITE_TURNSTILE_SITE_KEY is set for the web build.',
+  };
+}
+
+/** Turns the Cloudflare error codes into an actionable message. */
+function describeTurnstileFailure(errorCodes: string[]): string {
+  if (errorCodes.includes('invalid-input-secret')) {
+    return 'CAPTCHA verification failed: TURNSTILE_SECRET_KEY is not valid for the configured site key. Copy both keys from the same Turnstile widget.';
+  }
+  if (errorCodes.includes('invalid-input-response')) {
+    return 'CAPTCHA verification failed: the CAPTCHA token was rejected. It may be expired or belong to a different site key.';
+  }
+  if (errorCodes.includes('missing-input-response')) {
+    return 'CAPTCHA verification failed: no CAPTCHA token was sent. The Turnstile widget did not load - check that VITE_TURNSTILE_SITE_KEY is set for the web build.';
+  }
+  if (errorCodes.includes('timeout-or-duplicate')) {
+    return 'CAPTCHA verification failed: the CAPTCHA token was already used or timed out. Please try again.';
+  }
+  if (errorCodes.includes('hostname-mismatch')) {
+    return 'CAPTCHA verification failed: the CAPTCHA was issued for a different domain.';
+  }
+  return 'CAPTCHA verification failed. Please try again.';
+}
+
+export async function verifyTurnstileToken(
+  token?: string,
+  env?: any,
+  headers?: Headers | Record<string, any>,
+  body?: any
+): Promise<boolean> {
+  const result = await verifyTurnstileTokenDetailed(token, env, headers, body);
+  return result.ok;
 }
 
 export function generateRecoveryKey(): string {
@@ -192,7 +270,7 @@ async function resolveTokenVersion(userId: string, env?: any): Promise<string | 
 async function authenticateRequest(
   request: Request,
   env?: any
-): Promise<{ user?: any; errorStatus?: number }> {
+): Promise<{ user?: any; errorStatus?: number; error?: string }> {
   const authHeader = request.headers.get('authorization') || request.headers.get('Authorization');
   const token = authHeader && authHeader.split(' ')[1];
   if (!token) {
@@ -205,7 +283,7 @@ async function authenticateRequest(
   } catch (error: any) {
     // A misconfigured server must not be reported as "invalid token".
     console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
-    return { errorStatus: 500 };
+    return { errorStatus: 500, error: isConfigError(error) ? error.message : 'Server misconfiguration' };
   }
 
   try {
@@ -559,6 +637,9 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         ? 'r2-s3'
         : 'memory-fallback';
 
+      const jwtSecretValue = getEnv(env, 'JWT_SECRET');
+      const turnstileSecret = getEnv(env, 'TURNSTILE_SECRET_KEY');
+
       const checks: Record<string, { ok: boolean; detail?: string }> = {
         SUPABASE_URL: { ok: Boolean(getEnv(env, 'SUPABASE_URL')) },
         SUPABASE_SECRET_KEY: {
@@ -569,10 +650,12 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
           ),
         },
         JWT_SECRET: {
-          ok: Boolean(getEnv(env, 'JWT_SECRET')),
-          detail: getEnv(env, 'JWT_SECRET')
-            ? undefined
-            : 'Required - the server refuses to sign or verify tokens without it',
+          ok: Boolean(jwtSecretValue) && jwtSecretValue!.length >= MIN_JWT_SECRET_LENGTH,
+          detail: !jwtSecretValue
+            ? 'Required - the server refuses to sign or verify tokens without it'
+            : jwtSecretValue.length < MIN_JWT_SECRET_LENGTH
+            ? `Too short (${jwtSecretValue.length} characters) - at least ${MIN_JWT_SECRET_LENGTH} are required, otherwise every request fails with HTTP 500`
+            : undefined,
         },
         BACKUP_PASSWORD: {
           ok: Boolean(getEnv(env, 'BACKUP_PASSWORD')),
@@ -580,7 +663,21 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
             ? undefined
             : 'Required - backup export/import is disabled without it',
         },
-        TURNSTILE_SECRET_KEY: { ok: Boolean(getEnv(env, 'TURNSTILE_SECRET_KEY')) },
+        TURNSTILE_SECRET_KEY: {
+          ok: Boolean(turnstileSecret),
+          detail: turnstileSecret
+            ? 'Present - it must belong to the same Turnstile widget as VITE_TURNSTILE_SITE_KEY'
+            : 'Optional - without it the CAPTCHA is disabled entirely',
+        },
+        VITE_TURNSTILE_SITE_KEY: {
+          ok: true,
+          detail:
+            'Build time variable - it is baked into the web bundle, not read at runtime. Check the deployed bundle.',
+        },
+        ALLOWED_ORIGINS: {
+          ok: true,
+          detail: getEnv(env, 'ALLOWED_ORIGINS') || '(same-origin only)',
+        },
         R2_BUCKET_NAME: { ok: Boolean(getEnv(env, 'R2_BUCKET_NAME')) },
         R2_BUCKET_PATH: { ok: true, detail: getEnv(env, 'R2_BUCKET_PATH') || '(bucket root)' },
         R2_PUBLIC_URL: { ok: true, detail: getEnv(env, 'R2_PUBLIC_URL') || '(served via /uploads/*)' },
@@ -644,9 +741,9 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
       }
 
-      const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
-      if (!isTokenValid) {
-        return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
+      const captcha = await verifyTurnstileTokenDetailed(turnstileToken, env, request.headers, body);
+      if (!captcha.ok) {
+        return jsonResponse({ error: captcha.reason }, 400);
       }
 
       if (!isValidEmail(email)) {
@@ -662,7 +759,12 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         jwtSecret = getJwtSecret(env);
       } catch (error: any) {
         console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
-        return jsonResponse({ error: 'Server misconfiguration' }, 500);
+        // The message names the variable and the rule it has to satisfy - it
+        // never contains the value - so the operator can act on it directly.
+        return jsonResponse(
+          { error: isConfigError(error) ? error.message : 'Server misconfiguration' },
+          500
+        );
       }
 
       const normalizedEmail = normalizeEmail(email);
@@ -702,13 +804,24 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
       }
 
-      const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
-      if (!isTokenValid) {
-        return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
+      const captcha = await verifyTurnstileTokenDetailed(turnstileToken, env, request.headers, body);
+      if (!captcha.ok) {
+        return jsonResponse({ error: captcha.reason }, 400);
       }
 
       if (!isValidEmail(email) || typeof password !== 'string' || password.length === 0) {
         return jsonResponse({ error: 'Invalid credentials' }, 400);
+      }
+
+      let jwtSecret: string;
+      try {
+        jwtSecret = getJwtSecret(env);
+      } catch (error: any) {
+        console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
+        return jsonResponse(
+          { error: isConfigError(error) ? error.message : 'Server misconfiguration' },
+          500
+        );
       }
 
       let user = await db.getUserByEmail(String(email).trim(), env);
@@ -724,7 +837,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
       const token = await signJwt(
         { uid: user.id, email: user.email, tv: await resolveTokenVersion(user.id, env) },
-        getJwtSecret(env),
+        jwtSecret,
         getJwtTtlSeconds(env)
       );
       return jsonResponse({
@@ -740,7 +853,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/me' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const user = await db.getUserById(auth.user.uid, env);
       if (!user) return statusResponse(404);
@@ -756,7 +869,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/password' && method === 'PUT') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const body: any = await request.json();
       const { oldPassword, newPassword } = body;
@@ -794,8 +907,8 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
       }
 
-      const isTokenValid = await verifyTurnstileToken(turnstileToken, env, request.headers, body);
-      if (!isTokenValid) return jsonResponse({ error: 'CAPTCHA verification failed' }, 400);
+      const captcha = await verifyTurnstileTokenDetailed(turnstileToken, env, request.headers, body);
+      if (!captcha.ok) return jsonResponse({ error: captcha.reason }, 400);
 
       if (!isValidEmail(email)) {
         return jsonResponse({ error: 'Invalid email address' }, 400);
@@ -818,7 +931,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/forgot-password/pending' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const requests = await db.getPendingPasswordResetRequests(auth.user.uid, env);
       return jsonResponse(requests);
@@ -826,7 +939,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/forgot-password/approve' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const body: any = await request.json();
       const { requestId } = body;
@@ -929,7 +1042,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/recovery-key/check' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitGenericRequest(clientIp);
       if (!rate.ok) {
@@ -943,7 +1056,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/recovery-key/generate' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitCodeAttempt(clientIp, auth.user.email);
       if (!rate.ok) {
@@ -963,7 +1076,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/wishes' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -978,7 +1091,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/wishes/timeline/memories' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -1000,7 +1113,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/wishes' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const body: any = await request.json();
       const { title, description, category, priority, tags, estimatedTime, estimatedCost } = body;
@@ -1028,7 +1141,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const patchLogMatch = pathname.match(/^\/api\/wishes\/logs\/([^/]+)$/);
     if (patchLogMatch && method === 'PATCH') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const logId = decodeURIComponent(patchLogMatch[1]);
       const body: any = await request.json();
@@ -1048,7 +1161,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishStatusMatch = pathname.match(/^\/api\/wishes\/([^/]+)\/status$/);
     if (wishStatusMatch && method === 'PATCH') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const wishId = decodeURIComponent(wishStatusMatch[1]);
       const body: any = await request.json();
@@ -1082,7 +1195,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishLogsMatch = pathname.match(/^\/api\/wishes\/([^/]+)\/logs$/);
     if (wishLogsMatch) {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const wishId = decodeURIComponent(wishLogsMatch[1]);
       const currentUser = await db.getUserById(auth.user.uid, env);
@@ -1146,7 +1259,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishIdMatch = pathname.match(/^\/api\/wishes\/([^/]+)$/);
     if (wishIdMatch) {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const wishId = decodeURIComponent(wishIdMatch[1]);
       const currentUser = await db.getUserById(auth.user.uid, env);
@@ -1193,7 +1306,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/request' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitPairAttempt(clientIp);
       if (!rate.ok) {
@@ -1206,7 +1319,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/accept' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitPairAttempt(clientIp);
       if (!rate.ok) {
@@ -1225,7 +1338,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/cancel' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const result = await handlePairCancel(auth.user.uid, env);
       return jsonResponse(result.body, result.status);
@@ -1233,7 +1346,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/export' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitGenericRequest(clientIp);
       if (!rate.ok) {
@@ -1262,7 +1375,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/import' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const formData = await request.formData();
       const file = formData.get('file') as File | null;
@@ -1280,7 +1393,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/statistics' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -1334,7 +1447,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/secrets' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const user = await db.getUserById(auth.user.uid, env);
       if (!user) return jsonResponse({ error: 'User not found' }, 404);
@@ -1350,7 +1463,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/secrets' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const body: any = await request.json();
       const { type, content, requirementTime } = body;
@@ -1386,7 +1499,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const secretDeleteMatch = pathname.match(/^\/api\/secrets\/([^/]+)$/);
     if (secretDeleteMatch && method === 'DELETE') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const secretId = decodeURIComponent(secretDeleteMatch[1]);
       const secret = await db.getSecretById(secretId, env);
@@ -1407,7 +1520,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/upload' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
 
       const rate = limitUploadAttempt(clientIp);
       if (!rate.ok) {

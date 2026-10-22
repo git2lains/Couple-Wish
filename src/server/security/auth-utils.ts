@@ -12,6 +12,8 @@
  *    (rejection sampling, never modulo bias, never `Math.random`).
  */
 
+import { ConfigError } from './config';
+
 /** Minimum accepted length (in characters) for a user password. */
 export const MIN_PASSWORD_LENGTH = 8;
 
@@ -90,12 +92,22 @@ export function requireEnv(env: any, key: string): string {
  * Resolves the JWT signing secret. Fails closed - there is deliberately no
  * fallback constant, because a known secret allows forging tokens for any
  * account.
+ *
+ * The thrown {@link ConfigError} carries a message that is safe to show to
+ * the operator: it names the variable and the rule, never the value.
  */
 export function resolveJwtSecret(env?: any): string {
-  const secret = requireEnv(env, 'JWT_SECRET');
+  const secret = readEnv(env, 'JWT_SECRET');
+  if (!secret) {
+    throw new ConfigError(
+      'JWT_SECRET',
+      'JWT_SECRET is not configured. Generate one with `openssl rand -base64 48` and add it to the environment.'
+    );
+  }
   if (secret.length < MIN_JWT_SECRET_LENGTH) {
-    throw new Error(
-      `Invalid configuration: JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long`
+    throw new ConfigError(
+      'JWT_SECRET',
+      `JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters long (it is ${secret.length}). Generate one with \`openssl rand -base64 48\`.`
     );
   }
   return secret;

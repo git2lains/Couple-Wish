@@ -134,7 +134,21 @@ export default function Login() {
           
           {showTurnstileWidget && siteKey && (
             <div className="flex justify-center mt-2 overflow-x-auto">
-              <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
+              <Turnstile
+                siteKey={siteKey}
+                onSuccess={setTurnstileToken}
+                onExpire={() => setTurnstileToken(undefined)}
+                onError={() =>
+                  setError("The CAPTCHA could not be loaded. Please refresh the page.")
+                }
+                options={{ theme: 'light' }}
+              />
+            </div>
+          )}
+
+          {!siteKey && !isNative && (
+            <div className="bg-amber-50 text-amber-700 text-[11px] p-3 rounded-xl border border-amber-200 uppercase tracking-wider font-bold">
+              The CAPTCHA is not configured for this build (VITE_TURNSTILE_SITE_KEY is missing). The server will reject the login until it is set.
             </div>
           )}
 

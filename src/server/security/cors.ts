@@ -53,15 +53,28 @@ export function readEnv(env: any, key: string): string | undefined {
 /**
  * The full allowlist: `ALLOWED_ORIGINS` (comma separated) + native app origins.
  * Trimmed, de-duplicated and lower-cased.
+ *
+ * A literal `*` inside `ALLOWED_ORIGINS` is an explicit opt-in to "allow
+ * every origin". It is handled separately (see {@link isOriginAllowed}) and
+ * never ends up in this list, because the response must echo the concrete
+ * origin instead of the literal `*` (the API uses credentials).
  */
 export function getAllowedOrigins(env?: any): string[] {
   const configured = (readEnv(env, 'ALLOWED_ORIGINS') || '')
     .split(',')
     .map((origin) => origin.trim().toLowerCase())
-    .filter((origin) => origin !== '');
+    .filter((origin) => origin !== '' && origin !== '*');
 
   const all = configured.concat(NATIVE_APP_ORIGINS.map((origin) => origin.toLowerCase()));
   return Array.from(new Set(all));
+}
+
+/** `true` when `ALLOWED_ORIGINS` contains the explicit `*` wildcard. */
+export function isWildcardOrigin(env?: any): boolean {
+  return (readEnv(env, 'ALLOWED_ORIGINS') || '')
+    .split(',')
+    .map((origin) => origin.trim().toLowerCase())
+    .includes('*');
 }
 
 /**
@@ -76,6 +89,7 @@ export function isOriginAllowed(
   if (origin === null || origin === undefined) return true;
   const normalized = String(origin).trim().toLowerCase();
   if (normalized === '') return true;
+  if (isWildcardOrigin(env)) return true;
   return getAllowedOrigins(env).indexOf(normalized) !== -1;
 }
 

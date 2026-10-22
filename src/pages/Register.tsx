@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch } from "../lib/api";
-import { shouldShowTurnstileWidget } from "../lib/platform";
+import { isNativeMobileApp, shouldShowTurnstileWidget } from "../lib/platform";
 import { getPasswordProblem } from "../lib/password";
 
 export default function Register() {
@@ -20,6 +20,7 @@ export default function Register() {
 
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   const showTurnstileWidget = shouldShowTurnstileWidget();
+  const isNative = isNativeMobileApp();
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -112,7 +113,21 @@ export default function Register() {
 
           {showTurnstileWidget && siteKey && (
             <div className="flex justify-center mt-2 overflow-x-auto">
-              <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
+              <Turnstile
+                siteKey={siteKey}
+                onSuccess={setTurnstileToken}
+                onExpire={() => setTurnstileToken(undefined)}
+                onError={() =>
+                  setError("The CAPTCHA could not be loaded. Please refresh the page.")
+                }
+                options={{ theme: 'light' }}
+              />
+            </div>
+          )}
+
+          {!siteKey && !isNative && (
+            <div className="bg-amber-50 text-amber-700 text-[11px] p-3 rounded-xl border border-amber-200 uppercase tracking-wider font-bold">
+              The CAPTCHA is not configured for this build (VITE_TURNSTILE_SITE_KEY is missing). The server will reject the registration until it is set.
             </div>
           )}
 
