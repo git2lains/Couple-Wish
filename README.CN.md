@@ -18,7 +18,7 @@
 - **密码恢复**：请求您的伴侣进行协助或使用恢复密钥。
 - **安全设计**：系统没有后台和管理员，这意味着想要获取用户的信息，需要较高的技术门槛。
 - **多语言支持**：完全支持英文和中文切换。
-- **全平台响应式与移动端 APK**：针对手机屏幕全面优化底部导航与触控体验，支持通过 Capacitor 与 GitLab CI/CD 自动构建 Android 安装包（APK）。
+- **全平台响应式与移动端 APK**：针对手机屏幕全面优化底部导航与触控体验，支持通过 Capacitor 打包为 Android 安装包（APK），可由 GitHub Actions 自动构建或本地一键出包。
 
 ## Serverless 架构说明
 
@@ -28,7 +28,7 @@
 - **数据库**：**Supabase (PostgreSQL)**（托管式 PostgreSQL 数据库，支持通过 Supabase REST/Client API 或标准 PostgreSQL 连接串访问）。
 - **对象存储**：**Cloudflare R2**（用于存储实现愿望和心里话中的照片、视频等媒体文件，支持原生 `R2_BUCKET` 绑定或 S3 兼容 API 访问）。
 - **人机验证**：**Cloudflare Turnstile**（当通过 Web 浏览器访问时启用 Turnstile 验证防止暴力破解；当通过 Android 移动端 App 访问时自动禁用，保证原生流畅体验）。
-- **移动端客户端**：**Capacitor (Android) + GitLab CI/CD**（将前端应用打包为原生 Android APK，支持通过 GitLab 流水线自动编译并发布产物）。
+- **移动端客户端**：**Capacitor (Android)**（将前端应用打包为原生 Android APK，支持 GitHub Actions 自动构建，或使用 `npm run build:apk` 本地一键出包）。
 
 ## 部署指南（Cloudflare Pages + Supabase + R2）
 
@@ -101,13 +101,15 @@
 
 > **提示**：如果您在 Cloudflare Pages 的 **Settings -> Functions -> R2 bucket bindings** 中绑定了名为 `R2_BUCKET` 的存储桶，则无需必填 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`。
 
-## 移动端 Android APK 构建（Capacitor & GitLab CI/CD）
+## 移动端 Android APK 构建（Capacitor）
 
 本项目已集成 [Capacitor](https://capacitorjs.com/)（配置文件为 `capacitor.config.ts`），支持将应用打包为原生 Android APK。移动端会自动隐藏 Cloudflare Turnstile 人机验证组件，并通过 `VITE_API_BASE_URL` 与您的云端 API 通信。
 
+> 本仓库**不包含 `.gitlab-ci.yml`**。GitLab.com 要求未验证账户使用**外币信用卡**完成身份验证才能运行 CI/CD（银联卡无法通过），且每次失败都会推送邮件通知，因此不提供 GitLab 流水线配置。请使用下面两种方式之一。
+
 ### 方式一：GitHub Actions 自动构建 APK（推荐，无需外币卡）
 
-GitLab.com 要求未验证账户使用信用卡完成身份验证才能运行 CI/CD（仅支持外币卡）。若暂时无法完成验证，可改用 **GitHub Actions**：公开仓库的 Actions 完全免费，且**不需要任何支付方式验证**。
+GitHub Actions 对公开仓库完全免费，且**不需要任何支付方式验证**。
 
 仓库已内置 `.github/workflows/android-apk.yml`，推送到 `serverless`（或 `main`）分支即自动触发：
 
@@ -118,21 +120,7 @@ GitLab.com 要求未验证账户使用信用卡完成身份验证才能运行 CI
 3. 将本仓库代码推送到该 GitHub 仓库（`git remote add github <你的仓库地址>` 后 `git push github serverless`）。
 4. 流水线跑完后，在 **Actions -> 对应的运行记录 -> Artifacts -> couple-wish-apk-xxx** 下载 `couple-wish.apk`（保留 90 天）。
 
-### 方式二：GitLab CI/CD 自动构建 APK（需完成账户验证）
-
-仓库内置了 `.gitlab-ci.yml` 流水线配置，当代码推送到 `serverless`（或任意分支/标签）时会自动触发两个阶段：
-
-1. **`build_web`**：在 Node.js 20 环境中安装依赖并执行 `npm run build` 生成前端静态资源 `dist/`。
-2. **`build_apk`**：同步 Capacitor Android 工程（`npx cap sync android`），安装所需 Android SDK 组件，调用 Gradle（`./gradlew assembleDebug`）编译生成 Android 安装包。
-
-> **前置条件**：GitLab.com 需要通过**外币信用卡**完成账户验证，未验证时无法运行 CI/CD 流水线。若无法完成，请改用方式一或方式三。
-
-**使用步骤**：
-1. 在 GitLab 项目的 **Settings -> CI/CD -> Variables** 中添加变量 `VITE_API_BASE_URL`，值填写您部署好的 Cloudflare Pages 域名（例如 `https://couple-wish.pages.dev`）。
-2. 推送代码或手动运行流水线。
-3. 流水线完成后，在 `build_apk` 任务右侧点击 **Download artifacts** 即可下载构建好的 `couple-wish.apk`（以及 `android/app/build/outputs/apk/debug/app-debug.apk`）。
-
-### 方式三：本地构建 APK
+### 方式二：本地构建 APK
 
 无需任何 CI 平台，适合快速验证（已实测在本机跑通，产物 4.1 MB）：
 

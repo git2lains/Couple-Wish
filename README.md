@@ -18,7 +18,7 @@ A tool built purely on a single person's beautiful fantasy of love. The goal is 
 - **Password Recovery**: Ask your partner for assistance or use the recovery key.
 - **Security Design**: The system has no admin panel or administrator, meaning there is a high technical barrier to accessing user information.
 - **Multilingual Support**: Fully supports switching between English and Chinese.
-- **Mobile-Responsive UI & Android APK**: Optimized touch interactions and bottom navigation bar for mobile screens, with native Android APK packaging powered by Capacitor and automated builds via GitLab CI/CD.
+- **Mobile-Responsive UI & Android APK**: Optimized touch interactions and bottom navigation bar for mobile screens, with native Android APK packaging powered by Capacitor, built either by GitHub Actions or locally with one command.
 
 ## Serverless Architecture
 
@@ -28,7 +28,7 @@ This branch (`serverless`) adopts a 100% Serverless cloud-native architecture, e
 - **Database**: **Supabase (PostgreSQL)** (managed PostgreSQL database accessed via the Supabase HTTP API or direct PostgreSQL connection string).
 - **Object Storage**: **Cloudflare R2** (stores uploaded photos, videos, and media files via either a native `R2_BUCKET` binding or the S3-compatible HTTP API).
 - **Bot Protection**: **Cloudflare Turnstile** (enabled when accessed via a Web browser to protect against brute-force attacks; automatically bypassed/disabled on the Android Mobile App).
-- **Mobile App**: **Capacitor (Android) + GitLab CI/CD** (packages the web application into a standalone Android APK and automatically compiles artifacts via GitLab CI/CD).
+- **Mobile App**: **Capacitor (Android)** (packages the web application into a standalone Android APK, built by GitHub Actions or locally via `npm run build:apk`).
 
 ## Deployment Guide (Cloudflare Pages + Supabase + R2)
 
@@ -89,13 +89,15 @@ Configure the following variables in your Cloudflare Pages project under **Setti
 
 > **Note**: If you bind your R2 bucket directly as `R2_BUCKET` under **Settings -> Functions -> R2 bucket bindings** in Cloudflare Pages, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` are optional.
 
-## Android Mobile App Build (Capacitor & GitLab CI/CD)
+## Android Mobile App Build (Capacitor)
 
 This project is configured with [Capacitor](https://capacitorjs.com/) (`capacitor.config.ts`) to package the web application into a native Android APK. When running inside the mobile app, Cloudflare Turnstile is automatically disabled and API requests are routed to `VITE_API_BASE_URL`.
 
+> This repository ships **without a `.gitlab-ci.yml`**. GitLab.com requires a **non-USD credit card** to verify an account before CI/CD can be used (UnionPay cards are rejected), and every failed pipeline triggers an email notification, so no GitLab pipeline is provided. Use one of the two options below.
+
 ### Option 1: Automated APK Build via GitHub Actions (recommended — no card required)
 
-GitLab.com requires a credit card (non-USD cards are not accepted) to verify an account before CI/CD minutes can be used. If you cannot complete that verification, use **GitHub Actions** instead: Actions are free for public repositories and **never require a payment method**.
+GitHub Actions are free for public repositories and **never require a payment method**.
 
 The repository ships `.github/workflows/android-apk.yml`, which runs automatically on pushes to `serverless` (or `main`):
 
@@ -106,21 +108,7 @@ The repository ships `.github/workflows/android-apk.yml`, which runs automatical
 3. Push this repository to the GitHub one (`git remote add github <your-repo-url>` then `git push github serverless`).
 4. Once the workflow finishes, open **Actions -> the run -> Artifacts -> couple-wish-apk-xxx** and download `couple-wish.apk` (artifacts are kept for 90 days).
 
-### Option 2: Automated APK Build via GitLab CI/CD (requires account verification)
-
-The repository includes a complete `.gitlab-ci.yml` pipeline that automatically builds the Android APK when pushed to `serverless` (or any branch/tag):
-
-1. **`build_web` stage**: Installs dependencies with Node.js 20 and runs `npm run build` to produce the `dist/` bundle.
-2. **`build_apk` stage**: Syncs the Capacitor Android project (`npx cap sync android`), installs the required Android SDK components, runs `./gradlew assembleDebug`, and outputs `couple-wish.apk`.
-
-> **Prerequisite**: GitLab.com requires a **non-USD credit card** to verify your account; unverified accounts cannot run CI/CD pipelines. If that is not possible, use Option 1 or Option 3 instead.
-
-**How to use**:
-1. In your GitLab project, go to **Settings -> CI/CD -> Variables** and set `VITE_API_BASE_URL` to your deployed Cloudflare Pages URL (e.g., `https://couple-wish.pages.dev`).
-2. Push to the repository or trigger a pipeline manually.
-3. Once the pipeline finishes, download `couple-wish.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) from the `build_apk` job artifacts.
-
-### Option 3: Build the APK Locally
+### Option 2: Build the APK Locally
 
 No CI platform required — ideal for quick iterations (verified working on a real machine, 4.1 MB artifact):
 

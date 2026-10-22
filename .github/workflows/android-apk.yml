@@ -1,8 +1,9 @@
 name: Android APK
 
-# GitHub Actions is a drop-in replacement for the GitLab CI pipeline when the
-# GitLab account cannot be verified with a non-USD card (GitLab.com requires
-# card verification before CI/CD minutes can be used).
+# This repository intentionally ships without a `.gitlab-ci.yml`:
+# GitLab.com requires a non-USD credit card for account verification before
+# CI/CD can be used, and every failed pipeline sends an email notification.
+# GitHub Actions needs no payment method at all.
 on:
   push:
     branches:
