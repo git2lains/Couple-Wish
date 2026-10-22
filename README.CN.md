@@ -105,40 +105,60 @@
 
 本项目已集成 [Capacitor](https://capacitorjs.com/)（配置文件为 `capacitor.config.ts`），支持将应用打包为原生 Android APK。移动端会自动隐藏 Cloudflare Turnstile 人机验证组件，并通过 `VITE_API_BASE_URL` 与您的云端 API 通信。
 
-### 方式一：GitLab CI/CD 自动构建 APK
+### 方式一：GitHub Actions 自动构建 APK（推荐，无需外币卡）
+
+GitLab.com 要求未验证账户使用信用卡完成身份验证才能运行 CI/CD（仅支持外币卡）。若暂时无法完成验证，可改用 **GitHub Actions**：公开仓库的 Actions 完全免费，且**不需要任何支付方式验证**。
+
+仓库已内置 `.github/workflows/android-apk.yml`，推送到 `serverless`（或 `main`）分支即自动触发：
+
+1. 在 GitHub 上新建一个仓库（可以先不推代码）。
+2. 在 **Settings -> Secrets and variables -> Actions -> Variables** 中新增：
+   - `VITE_API_BASE_URL`：您部署好的 Cloudflare Pages 域名，例如 `https://couple-wish.pages.dev`
+   - `VITE_TURNSTILE_SITE_KEY`：Cloudflare Turnstile 站点密钥
+3. 将本仓库代码推送到该 GitHub 仓库（`git remote add github <你的仓库地址>` 后 `git push github serverless`）。
+4. 流水线跑完后，在 **Actions -> 对应的运行记录 -> Artifacts -> couple-wish-apk-xxx** 下载 `couple-wish.apk`（保留 90 天）。
+
+### 方式二：GitLab CI/CD 自动构建 APK（需完成账户验证）
 
 仓库内置了 `.gitlab-ci.yml` 流水线配置，当代码推送到 `serverless`（或任意分支/标签）时会自动触发两个阶段：
 
 1. **`build_web`**：在 Node.js 20 环境中安装依赖并执行 `npm run build` 生成前端静态资源 `dist/`。
-2. **`build_apk`**：自动初始化/同步 Capacitor Android 工程（`npx cap sync android`），配置网络权限，调用 Gradle（`./gradlew assembleDebug`）编译生成 Android 安装包。
+2. **`build_apk`**：同步 Capacitor Android 工程（`npx cap sync android`），安装所需 Android SDK 组件，调用 Gradle（`./gradlew assembleDebug`）编译生成 Android 安装包。
+
+> **前置条件**：GitLab.com 需要通过**外币信用卡**完成账户验证，未验证时无法运行 CI/CD 流水线。若无法完成，请改用方式一或方式三。
 
 **使用步骤**：
 1. 在 GitLab 项目的 **Settings -> CI/CD -> Variables** 中添加变量 `VITE_API_BASE_URL`，值填写您部署好的 Cloudflare Pages 域名（例如 `https://couple-wish.pages.dev`）。
 2. 推送代码或手动运行流水线。
 3. 流水线完成后，在 `build_apk` 任务右侧点击 **Download artifacts** 即可下载构建好的 `couple-wish.apk`（以及 `android/app/build/outputs/apk/debug/app-debug.apk`）。
 
-### 方式二：本地手动构建 APK
+### 方式三：本地构建 APK
 
-1. 确保本地已安装 Node.js、JDK 17/21 以及 Android SDK。
-2. 复制 `.env.example` 为 `.env`，并设置后端地址：
+无需任何 CI 平台，适合快速验证：
+
+1. 安装 [Android Studio](https://developer.android.com/studio)（需包含 Android SDK Platform 36 与 Build-Tools 36）以及 JDK 17/21。
+2. 设置环境变量 `ANDROID_HOME` 指向 SDK 目录（Windows 默认 `C:\Users\<用户名>\AppData\Local\Android\Sdk`；脚本会自动探测）。
+3. 在 `.env` 中设置后端地址与 Turnstile 站点密钥：
    ```env
    VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
+   VITE_TURNSTILE_SITE_KEY="0x4AAAAAADTaKVyGeQQTjZwh"
    ```
-3. 安装依赖并构建前端资源：
+4. 执行：
    ```bash
    npm install
-   npm run build
+   npm run build:apk
    ```
-4. 添加并同步 Android 平台：
-   ```bash
-   npx cap add android
-   npx cap sync android
-   ```
-5. 编译生成 Debug APK：
-   ```bash
-   cd android && ./gradlew assembleDebug
-   ```
-   构建产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
+   脚本会自动完成「检查工具链 → 构建前端 → `cap sync android` → Gradle 编译」的全流程，产物输出到 `apk-output/couple-wish.apk`，可用 `adb install -r apk-output/couple-wish.apk` 直接安装到手机。
+
+### 手动构建 APK（进阶）
+
+```bash
+npm install
+npm run build
+npx cap sync android
+cd android && ./gradlew assembleDebug
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## 本地开发
 

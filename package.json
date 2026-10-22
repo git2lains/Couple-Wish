@@ -14,7 +14,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "cap:sync": "npm run build && cap sync android",
-    "cap:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug"
+    "cap:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
+    "build:apk": "node scripts/build-apk.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.3",

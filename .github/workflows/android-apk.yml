@@ -1,0 +1,81 @@
+name: Android APK
+
+# GitHub Actions is a drop-in replacement for the GitLab CI pipeline when the
+# GitLab account cannot be verified with a non-USD card (GitLab.com requires
+# card verification before CI/CD minutes can be used).
+on:
+  push:
+    branches:
+      - serverless
+      - main
+  pull_request:
+    branches:
+      - serverless
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # VITE_* variables are inlined at build time, so they must be defined as
+      # repository variables (Settings -> Secrets and variables -> Actions ->
+      # Variables) or secrets.
+      - name: Build web bundle
+        run: npm run build
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Collect APK
+        run: |
+          mkdir -p apk-output
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/couple-wish.apk
+          ls -lh apk-output
+          sha256sum apk-output/couple-wish.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: couple-wish-apk-${{ github.sha }}
+          path: apk-output/couple-wish.apk
+          retention-days: 90
+          if-no-files-found: error

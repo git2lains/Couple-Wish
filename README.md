@@ -93,40 +93,60 @@ Configure the following variables in your Cloudflare Pages project under **Setti
 
 This project is configured with [Capacitor](https://capacitorjs.com/) (`capacitor.config.ts`) to package the web application into a native Android APK. When running inside the mobile app, Cloudflare Turnstile is automatically disabled and API requests are routed to `VITE_API_BASE_URL`.
 
-### Option 1: Automated APK Build via GitLab CI/CD
+### Option 1: Automated APK Build via GitHub Actions (recommended — no card required)
+
+GitLab.com requires a credit card (non-USD cards are not accepted) to verify an account before CI/CD minutes can be used. If you cannot complete that verification, use **GitHub Actions** instead: Actions are free for public repositories and **never require a payment method**.
+
+The repository ships `.github/workflows/android-apk.yml`, which runs automatically on pushes to `serverless` (or `main`):
+
+1. Create a repository on GitHub (you can push the code later).
+2. Under **Settings -> Secrets and variables -> Actions -> Variables**, add:
+   - `VITE_API_BASE_URL`: your deployed Cloudflare Pages URL, e.g. `https://couple-wish.pages.dev`
+   - `VITE_TURNSTILE_SITE_KEY`: your Cloudflare Turnstile site key
+3. Push this repository to the GitHub one (`git remote add github <your-repo-url>` then `git push github serverless`).
+4. Once the workflow finishes, open **Actions -> the run -> Artifacts -> couple-wish-apk-xxx** and download `couple-wish.apk` (artifacts are kept for 90 days).
+
+### Option 2: Automated APK Build via GitLab CI/CD (requires account verification)
 
 The repository includes a complete `.gitlab-ci.yml` pipeline that automatically builds the Android APK when pushed to `serverless` (or any branch/tag):
 
 1. **`build_web` stage**: Installs dependencies with Node.js 20 and runs `npm run build` to produce the `dist/` bundle.
-2. **`build_apk` stage**: Initializes/syncs the Capacitor Android project (`npx cap sync android`), configures `AndroidManifest.xml` permissions, runs `./gradlew assembleDebug`, and outputs `couple-wish.apk`.
+2. **`build_apk` stage**: Syncs the Capacitor Android project (`npx cap sync android`), installs the required Android SDK components, runs `./gradlew assembleDebug`, and outputs `couple-wish.apk`.
+
+> **Prerequisite**: GitLab.com requires a **non-USD credit card** to verify your account; unverified accounts cannot run CI/CD pipelines. If that is not possible, use Option 1 or Option 3 instead.
 
 **How to use**:
 1. In your GitLab project, go to **Settings -> CI/CD -> Variables** and set `VITE_API_BASE_URL` to your deployed Cloudflare Pages URL (e.g., `https://couple-wish.pages.dev`).
 2. Push to the repository or trigger a pipeline manually.
 3. Once the pipeline finishes, download `couple-wish.apk` (or `android/app/build/outputs/apk/debug/app-debug.apk`) from the `build_apk` job artifacts.
 
-### Option 2: Local Manual APK Build
+### Option 3: Build the APK Locally
 
-1. Ensure Node.js, JDK 17/21, and the Android SDK are installed on your machine.
-2. Copy `.env.example` to `.env` and set your backend URL:
+No CI platform required — ideal for quick iterations:
+
+1. Install [Android Studio](https://developer.android.com/studio) (with Android SDK Platform 36 and Build-Tools 36) plus JDK 17/21.
+2. Set `ANDROID_HOME` to the SDK directory (`C:\Users\<user>\AppData\Local\Android\Sdk` on Windows; the script auto-detects it).
+3. Configure the backend URL and Turnstile site key in `.env`:
    ```env
    VITE_API_BASE_URL="https://your-couple-wish.pages.dev"
+   VITE_TURNSTILE_SITE_KEY="0x4AAAAAADTaKVyGeQQTjZwh"
    ```
-3. Install dependencies and build the frontend:
+4. Run:
    ```bash
    npm install
-   npm run build
+   npm run build:apk
    ```
-4. Add and sync the Android project:
-   ```bash
-   npx cap add android
-   npx cap sync android
-   ```
-5. Build the debug APK:
-   ```bash
-   cd android && ./gradlew assembleDebug
-   ```
-   The compiled APK will be generated at `android/app/build/outputs/apk/debug/app-debug.apk`.
+   The script performs the full flow (toolchain check -> web build -> `cap sync android` -> Gradle) and writes the artifact to `apk-output/couple-wish.apk`, which you can install with `adb install -r apk-output/couple-wish.apk`.
+
+### Manual APK Build (advanced)
+
+```bash
+npm install
+npm run build
+npx cap sync android
+cd android && ./gradlew assembleDebug
+# artifact: android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## Local Development
 
