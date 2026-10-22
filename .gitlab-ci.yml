@@ -4,6 +4,18 @@ stages:
 
 variables:
   npm_config_cache: "$CI_PROJECT_DIR/.npm"
+  GIT_DEPTH: "1"
+  # Keep Gradle inside the job and give it enough heap for AGP 8.x
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.parallel=true"
+  NODE_VERSION: "20.18.1"
+
+default:
+  interruptible: true
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
 
 cache:
   key:
@@ -12,55 +24,88 @@ cache:
   paths:
     - .npm/
 
+# ---------------------------------------------------------------------------
+# Stage 1 - build the web bundle (Cloudflare Pages static assets)
+# ---------------------------------------------------------------------------
+# NOTE: `VITE_TURNSTILE_SITE_KEY` and `VITE_API_BASE_URL` are injected by
+# Vite at BUILD time, so they must be defined as GitLab CI/CD variables
+# (Settings -> CI/CD -> Variables) for the APK to be able to reach the API.
 build_web:
   stage: build_web
   image: node:20-bullseye
   script:
-    - npm ci
+    - node -v
+    - npm -v
+    - npm ci --prefer-offline --no-audit --no-fund
     - npm run build
+    - echo "--- dist/ contents ---"
+    - ls -lh dist
+    - test -f dist/index.html
   artifacts:
     name: "web-dist-$CI_COMMIT_SHORT_SHA"
     paths:
       - dist/
     expire_in: 7 days
+    when: always
 
+# ---------------------------------------------------------------------------
+# Stage 2 - package the web bundle into an Android APK (Capacitor)
+# ---------------------------------------------------------------------------
 build_apk:
   stage: build_apk
   image: mingc/android-build-box:latest
   needs:
     - job: build_web
       artifacts: true
+  cache:
+    - key:
+        files:
+          - package-lock.json
+      paths:
+        - .npm/
+    - key:
+        prefix: gradle
+      paths:
+        - .gradle/caches/
   before_script:
-    - |
-      if ! command -v node >/dev/null 2>&1; then
-        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-        apt-get install -y nodejs
-      fi
+    - apt-get update -qq && apt-get install -y -qq curl xz-utils ca-certificates >/dev/null
+    # Install Node.js from the official tarball (no apt repository dependency)
+    - curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz
+    - tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+    - rm -f /tmp/node.tar.xz
     - node -v
     - npm -v
+    - echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+    - ls "${ANDROID_HOME:-/opt/android-sdk}" 2>/dev/null || ls /opt/android-sdk 2>/dev/null || true
   script:
-    - npm ci
-    - |
-      if [ ! -d "android" ]; then
-        npx cap add android || true
-      fi
+    - npm ci --prefer-offline --no-audit --no-fund
+    # Sync the freshly built web bundle into the native project
     - npx cap sync android
+    - echo "--- android assets ---"
+    - ls -lh android/app/src/main/assets/public | head -20
+    # Make sure the platform + build tools required by variables.gradle are present
     - |
-      MANIFEST="android/app/src/main/AndroidManifest.xml"
-      if [ -f "$MANIFEST" ]; then
-        if ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-          sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
-        fi
-        if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-          sed -i 's/<\/manifest>/    <uses-permission android:name="android.permission.INTERNET" \/>\n<\/manifest>/' "$MANIFEST"
-        fi
+      SDKMANAGER=$(command -v sdkmanager || echo "${ANDROID_HOME:-/opt/android-sdk}/cmdline-tools/latest/bin/sdkmanager")
+      if [ -x "$SDKMANAGER" ]; then
+        yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+        "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || \
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
+      else
+        echo "sdkmanager not found, relying on the preinstalled SDK"
       fi
-    - cd android && chmod +x gradlew && ./gradlew assembleDebug
+    - cd android
+    - chmod +x gradlew
+    - ./gradlew --no-daemon assembleDebug
     - cd "$CI_PROJECT_DIR"
-    - cp android/app/build/outputs/apk/debug/app-debug.apk couple-wish.apk
+    - echo "--- APK output ---"
+    - find android/app/build/outputs/apk -name "*.apk" -type f -exec ls -lh {} \;
+    - mkdir -p apk-output
+    - cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/couple-wish.apk
+    - test -f apk-output/couple-wish.apk
   artifacts:
     name: "couple-wish-apk-$CI_COMMIT_SHORT_SHA"
     paths:
-      - couple-wish.apk
+      - apk-output/
       - android/app/build/outputs/apk/debug/*.apk
     expire_in: 30 days
+    when: always
