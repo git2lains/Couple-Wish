@@ -276,8 +276,19 @@ router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Failed to update password in database' });
     }
     // Invalidate every token that was issued before the password change.
-    await db.rotateUserTokenVersion(req.user.uid, process.env);
-    res.json({ success: true });
+    const rotated = await db.rotateUserTokenVersion(req.user.uid, process.env);
+    let newToken: string | undefined;
+    try {
+      const secret = resolveJwtSecret(process.env);
+      newToken = await signJwt(
+        { uid: req.user.uid, email: req.user.email, tv: rotated ?? undefined },
+        secret,
+        getJwtTtlSeconds(process.env)
+      );
+    } catch (e) {
+      console.error('[auth] failed to sign replacement token on password change:', e);
+    }
+    res.json({ success: true, token: newToken });
   } catch (error: any) {
     console.error('[auth] password update failed:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -476,13 +487,29 @@ router.post('/recovery-key/generate', authenticateToken, async (req: AuthRequest
     ) {
       return;
     }
+    const currentUser = await db.getUserById(req.user.uid, process.env);
+    const isFirstKey = !currentUser?.recoveryKey;
+
     // CSPRNG backed recovery key (no Math.random).
     const key = generateRecoveryKey();
     const hashedKey = await bcrypt.hash(key, 10);
     await db.updateUser(req.user.uid, { recoveryKey: hashedKey });
-    // The old recovery key is dead - invalidate the tokens issued with it.
-    await db.rotateUserTokenVersion(req.user.uid, process.env);
-    res.json({ key });
+
+    let newToken: string | undefined;
+    if (!isFirstKey) {
+      const rotated = await db.rotateUserTokenVersion(req.user.uid, process.env);
+      try {
+        const secret = resolveJwtSecret(process.env);
+        newToken = await signJwt(
+          { uid: req.user.uid, email: req.user.email, tv: rotated ?? undefined },
+          secret,
+          getJwtTtlSeconds(process.env)
+        );
+      } catch (e) {
+        console.error('[auth] failed to sign replacement token on recovery key reset:', e);
+      }
+    }
+    res.json({ key, token: newToken });
   } catch (error: any) {
     console.error('[auth] recovery-key generate failed:', error);
     res.status(500).json({ error: 'Internal server error' });

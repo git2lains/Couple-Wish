@@ -609,6 +609,12 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
   const statusResponse = (status: number, message = ''): Response =>
     new Response(message || null, { status, headers: corsHeaders });
 
+  const authErrorResponse = (auth: { errorStatus?: number; error?: string }): Response =>
+    jsonResponse(
+      { error: auth.error || (auth.errorStatus === 401 ? 'Unauthorized' : 'Forbidden') },
+      auth.errorStatus || 401
+    );
+
   const rateLimitResponse = (message: string, retryAfterSeconds: number): Response =>
     jsonResponse(
       { error: message, retryAfter: retryAfterSeconds },
@@ -853,7 +859,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/me' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const user = await db.getUserById(auth.user.uid, env);
       if (!user) return statusResponse(404);
@@ -869,7 +875,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/password' && method === 'PUT') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const body: any = await request.json();
       const { oldPassword, newPassword } = body;
@@ -894,8 +900,19 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return jsonResponse({ error: 'Failed to update password in database' }, 400);
       }
       // Invalidate every token that was issued before the password change.
-      await db.rotateUserTokenVersion(auth.user.uid, env);
-      return jsonResponse({ success: true });
+      const rotated = await db.rotateUserTokenVersion(auth.user.uid, env);
+      let newToken: string | undefined;
+      try {
+        const jwtSecret = getJwtSecret(env);
+        newToken = await signJwt(
+          { uid: auth.user.uid, email: auth.user.email, tv: rotated ?? undefined },
+          jwtSecret,
+          getJwtTtlSeconds(env)
+        );
+      } catch (e) {
+        console.error('[auth] failed to sign replacement token on password change:', e);
+      }
+      return jsonResponse({ success: true, token: newToken });
     }
 
     if (pathname === '/api/auth/forgot-password/request' && method === 'POST') {
@@ -931,7 +948,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/forgot-password/pending' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const requests = await db.getPendingPasswordResetRequests(auth.user.uid, env);
       return jsonResponse(requests);
@@ -939,7 +956,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/forgot-password/approve' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const body: any = await request.json();
       const { requestId } = body;
@@ -1042,7 +1059,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/recovery-key/check' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const rate = limitGenericRequest(clientIp);
       if (!rate.ok) {
@@ -1056,19 +1073,39 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/auth/recovery-key/generate' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const rate = limitCodeAttempt(clientIp, auth.user.email);
       if (!rate.ok) {
         return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
       }
 
+      const currentUser = await db.getUserById(auth.user.uid, env);
+      const isFirstKey = !currentUser?.recoveryKey;
+
       const key = generateRecoveryKey();
       const hashedKey = await bcrypt.hash(key, 10);
       await db.updateUser(auth.user.uid, { recoveryKey: hashedKey }, env);
-      // The old recovery key is dead - invalidate the tokens issued with it.
-      await db.rotateUserTokenVersion(auth.user.uid, env);
-      return jsonResponse({ key });
+
+      let newToken: string | undefined;
+      // Only rotate token version if this is NOT the initial key generation.
+      // An initial key generation happens automatically on first login / registration
+      // via GlobalPopups and MUST NOT invalidate the user's freshly issued JWT.
+      if (!isFirstKey) {
+        const rotated = await db.rotateUserTokenVersion(auth.user.uid, env);
+        try {
+          const jwtSecret = getJwtSecret(env);
+          newToken = await signJwt(
+            { uid: auth.user.uid, email: auth.user.email, tv: rotated ?? undefined },
+            jwtSecret,
+            getJwtTtlSeconds(env)
+          );
+        } catch (e) {
+          console.error('[auth] failed to sign replacement token on recovery key reset:', e);
+        }
+      }
+
+      return jsonResponse({ key, token: newToken });
     }
 
     // =========================================================================
@@ -1076,7 +1113,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/wishes' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -1091,7 +1128,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/wishes/timeline/memories' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -1113,7 +1150,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/wishes' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const body: any = await request.json();
       const { title, description, category, priority, tags, estimatedTime, estimatedCost } = body;
@@ -1141,7 +1178,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const patchLogMatch = pathname.match(/^\/api\/wishes\/logs\/([^/]+)$/);
     if (patchLogMatch && method === 'PATCH') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const logId = decodeURIComponent(patchLogMatch[1]);
       const body: any = await request.json();
@@ -1161,7 +1198,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishStatusMatch = pathname.match(/^\/api\/wishes\/([^/]+)\/status$/);
     if (wishStatusMatch && method === 'PATCH') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const wishId = decodeURIComponent(wishStatusMatch[1]);
       const body: any = await request.json();
@@ -1195,7 +1232,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishLogsMatch = pathname.match(/^\/api\/wishes\/([^/]+)\/logs$/);
     if (wishLogsMatch) {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const wishId = decodeURIComponent(wishLogsMatch[1]);
       const currentUser = await db.getUserById(auth.user.uid, env);
@@ -1259,7 +1296,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const wishIdMatch = pathname.match(/^\/api\/wishes\/([^/]+)$/);
     if (wishIdMatch) {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const wishId = decodeURIComponent(wishIdMatch[1]);
       const currentUser = await db.getUserById(auth.user.uid, env);
@@ -1306,7 +1343,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/request' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const rate = limitPairAttempt(clientIp);
       if (!rate.ok) {
@@ -1319,7 +1356,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/accept' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const rate = limitPairAttempt(clientIp);
       if (!rate.ok) {
@@ -1338,7 +1375,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/pair/cancel' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const result = await handlePairCancel(auth.user.uid, env);
       return jsonResponse(result.body, result.status);
@@ -1346,7 +1383,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/export' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const rate = limitGenericRequest(clientIp);
       if (!rate.ok) {
@@ -1375,7 +1412,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/users/import' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const formData = await request.formData();
       const file = formData.get('file') as File | null;
@@ -1393,7 +1430,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/statistics' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const userId = auth.user.uid;
       const user = await db.getUserById(userId, env);
@@ -1447,7 +1484,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/secrets' && method === 'GET') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const user = await db.getUserById(auth.user.uid, env);
       if (!user) return jsonResponse({ error: 'User not found' }, 404);
@@ -1463,7 +1500,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
     if (pathname === '/api/secrets' && method === 'POST') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const body: any = await request.json();
       const { type, content, requirementTime } = body;
@@ -1499,7 +1536,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     const secretDeleteMatch = pathname.match(/^\/api\/secrets\/([^/]+)$/);
     if (secretDeleteMatch && method === 'DELETE') {
       const auth = await authenticateRequest(request, env);
-      if (auth.errorStatus) return auth.error ? jsonResponse({ error: auth.error }, auth.errorStatus) : statusResponse(auth.errorStatus);
+      if (auth.errorStatus) return authErrorResponse(auth);
 
       const secretId = decodeURIComponent(secretDeleteMatch[1]);
       const secret = await db.getSecretById(secretId, env);

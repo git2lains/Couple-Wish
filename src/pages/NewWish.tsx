@@ -66,8 +66,12 @@ export default function NewWish() {
       if (res.ok) {
         navigate("/");
       } else {
-        const data = await res.json();
-        await showAlert(data.error || "Failed to add wish.", "Error");
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 || res.status === 403) {
+          await showAlert(data.error || t("session_expired") || "Session expired. Please log in again.", "Error");
+        } else {
+          await showAlert(data.error || "Failed to add wish.", "Error");
+        }
       }
     } catch (error) {
       console.error("Failed to add wish:", error);

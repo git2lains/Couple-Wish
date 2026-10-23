@@ -15,7 +15,7 @@ export const authenticateToken = async (
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
 
-  if (!token) return res.sendStatus(401);
+  if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
   let jwtSecret: string;
   try {
@@ -33,7 +33,7 @@ export const authenticateToken = async (
   try {
     const user = await verifyJwt(token, jwtSecret);
     if (!user || typeof user.uid !== 'string' || user.uid.trim() === '') {
-      return res.sendStatus(403);
+      return res.status(403).json({ error: 'Invalid token' });
     }
 
     // A password change / reset rotates the stored token version nonce. A
@@ -43,12 +43,12 @@ export const authenticateToken = async (
     // skipped (graceful degradation).
     const storedTokenVersion = await db.getUserTokenVersion(user.uid, process.env);
     if (storedTokenVersion && storedTokenVersion !== String(user.tv ?? '')) {
-      return res.sendStatus(403);
+      return res.status(403).json({ error: 'Token has been revoked' });
     }
 
     req.user = user;
     next();
   } catch {
-    return res.sendStatus(403);
+    return res.status(403).json({ error: 'Invalid token' });
   }
 };

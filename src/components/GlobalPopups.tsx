@@ -6,7 +6,7 @@ import { Key, AlertCircle, Copy, Check } from "lucide-react";
 import { apiFetch } from "../lib/api";
 
 export function GlobalPopups() {
-  const { token, appUser } = useAuth();
+  const { token, appUser, login } = useAuth();
   const { t } = useTranslation();
   
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
@@ -38,6 +38,9 @@ export function GlobalPopups() {
           if (genData.key) {
             setRecoveryKey(genData.key);
             setShowRecoveryModal(true);
+          }
+          if (genData.token && appUser) {
+            login(genData.token, appUser);
           }
         });
       }

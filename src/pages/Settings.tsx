@@ -8,7 +8,7 @@ import { apiFetch } from "../lib/api";
 import { getPasswordProblem } from "../lib/password";
 
 export default function Settings() {
-  const { appUser, token } = useAuth();
+  const { appUser, token, login } = useAuth();
   const { showAlert, showConfirm } = useDialog();
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -44,6 +44,9 @@ export default function Settings() {
       });
       const data = await res.json();
       if (res.ok) {
+        if (data.token && appUser) {
+          login(data.token, appUser);
+        }
         setPasswordMsg(t("password_changed") || "Password changed successfully!");
         setOldPassword("");
         setNewPassword("");
@@ -122,6 +125,9 @@ export default function Settings() {
         headers: { "Authorization": `Bearer ${token}` }
       });
       const data = await res.json();
+      if (data.token && appUser) {
+        login(data.token, appUser);
+      }
       if (data.key) {
         // Since GlobalPopups is in MainLayout, we can just trigger it by forcing a check or just showing the key here.
         // Wait, if we generate it here, we should probably alert the user here because GlobalPopups only triggers when `hasKey === false`.
