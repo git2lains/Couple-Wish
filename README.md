@@ -21,7 +21,7 @@ A tool built purely on a single person's beautiful fantasy of love. The goal is 
 
 ## Quick Experience
 
-If you are using a 64-bit operating system, you can visit the [releases page](https://github.com/lainso/Couple-Wish/releases/latest) to directly download the executable and give it a quick try.
+If you are using a 64-bit operating system, you can visit the [releases page](https://gitlab.com/lains-public/couple-wish/-/releases) to directly download the executable and give it a quick try.
 
 ## Quick Deployment (Docker Compose)
 

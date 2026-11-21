@@ -21,7 +21,7 @@
 
 ## 快速体验
 
-如果您使用 64 位的操作系统，可前往[发布页面](https://github.com/lainso/Couple-Wish/releases/latest)直接下载可执行程序快速体验。
+如果您使用 64 位的操作系统，可前往[发布页面](https://gitlab.com/lains-public/couple-wish/-/releases)直接下载可执行程序快速体验。
 
 ## 快速部署
 
