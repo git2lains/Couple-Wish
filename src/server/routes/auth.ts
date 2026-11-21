@@ -4,7 +4,13 @@ import { signJwt } from '../jwt';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from '../db';
 import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
-import { verifyTurnstileTokenDetailed } from '../worker-app';
+import { isMobileRequest, verifyTurnstileTokenDetailed } from '../worker-app';
+import {
+  issueMobileSession,
+  logoutMobileSession,
+  refreshMobileSession,
+  revokeAllMobileSessions,
+} from '../security/sessions';
 import {
   generateRecoveryKey,
   getJwtTtlSeconds,
@@ -109,7 +115,7 @@ async function findUserByEmail(email: unknown): Promise<any | null> {
 }
 
 router.post('/register', async (req, res) => {
-  const { email, password, nickname, turnstileToken } = req.body || {};
+  const { email, password, nickname, turnstileToken, deviceId, deviceName } = req.body || {};
   try {
     if (
       !allowRequest(
@@ -165,8 +171,16 @@ router.post('/register', async (req, res) => {
       jwtSecret,
       getJwtTtlSeconds(process.env)
     );
+    const refreshToken = await issueMobileSession({
+      userId: id,
+      isNativeMobile: isMobileRequest(req.headers, req.body),
+      deviceId,
+      deviceName,
+      env: process.env,
+    });
     res.json({
       token,
+      ...(refreshToken ? { refreshToken } : {}),
       user: { uid: id, email: normalizedEmail, nickname: safeNickname },
     });
   } catch (error: any) {
@@ -176,7 +190,7 @@ router.post('/register', async (req, res) => {
 });
 
 router.post('/login', async (req, res) => {
-  const { email, password, turnstileToken } = req.body || {};
+  const { email, password, turnstileToken, deviceId, deviceName } = req.body || {};
   try {
     if (
       !allowRequest(
@@ -222,8 +236,16 @@ router.post('/login', async (req, res) => {
       jwtSecret,
       getJwtTtlSeconds(process.env)
     );
+    const refreshToken = await issueMobileSession({
+      userId: user.id,
+      isNativeMobile: isMobileRequest(req.headers, req.body),
+      deviceId,
+      deviceName,
+      env: process.env,
+    });
     res.json({
       token,
+      ...(refreshToken ? { refreshToken } : {}),
       user: {
         uid: user.id,
         email: user.email,
@@ -233,6 +255,64 @@ router.post('/login', async (req, res) => {
     });
   } catch (error: any) {
     console.error('[auth] login failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/refresh', async (req, res) => {
+  const { refreshToken, deviceId, deviceName } = req.body || {};
+  try {
+    if (
+      !allowRequest(
+        res,
+        limitAuthAttempt(
+          getClientIp(req.headers, req.ip),
+          typeof deviceId === 'string' ? deviceId : ''
+        )
+      )
+    ) {
+      return;
+    }
+
+    const jwtSecret = resolveSecretOrNull();
+    if (!jwtSecret) {
+      return res.status(500).json({ error: lastConfigError || 'Server misconfiguration' });
+    }
+
+    const result = await refreshMobileSession({
+      isNativeMobile: isMobileRequest(req.headers, req.body),
+      refreshToken,
+      deviceId,
+      deviceName,
+      jwtSecret,
+      env: process.env,
+    });
+
+    if (!result.ok) {
+      return res.status(result.status || 401).json({ error: result.error || 'Invalid refresh session' });
+    }
+
+    res.json({
+      token: result.token,
+      refreshToken: result.refreshToken,
+      user: result.user,
+    });
+  } catch (error: any) {
+    console.error('[auth] refresh failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/logout', async (req, res) => {
+  const { refreshToken, deviceId } = req.body || {};
+  try {
+    if (!allowRequest(res, limitGenericRequest(getClientIp(req.headers, req.ip)))) {
+      return;
+    }
+    await logoutMobileSession({ refreshToken, deviceId, env: process.env });
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('[auth] logout failed:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -256,7 +336,7 @@ router.get('/me', authenticateToken, async (req: AuthRequest, res) => {
 });
 
 router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
-  const { oldPassword, newPassword } = req.body || {};
+  const { oldPassword, newPassword, deviceId, deviceName } = req.body || {};
   if (!oldPassword || !newPassword) return res.status(400).json({ error: 'Missing fields' });
   try {
     const passwordCheck = validatePassword(newPassword);
@@ -275,8 +355,9 @@ router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
     if (!updated) {
       return res.status(400).json({ error: 'Failed to update password in database' });
     }
-    // Invalidate every token that was issued before the password change.
+    // Invalidate every token and mobile refresh session issued before the password change.
     const rotated = await db.rotateUserTokenVersion(req.user.uid, process.env);
+    await revokeAllMobileSessions(req.user.uid, process.env);
     let newToken: string | undefined;
     try {
       const secret = resolveJwtSecret(process.env);
@@ -288,7 +369,18 @@ router.put('/password', authenticateToken, async (req: AuthRequest, res) => {
     } catch (e) {
       console.error('[auth] failed to sign replacement token on password change:', e);
     }
-    res.json({ success: true, token: newToken });
+    const newRefreshToken = await issueMobileSession({
+      userId: req.user.uid,
+      isNativeMobile: isMobileRequest(req.headers, req.body),
+      deviceId,
+      deviceName,
+      env: process.env,
+    });
+    res.json({
+      success: true,
+      token: newToken,
+      ...(newRefreshToken ? { refreshToken: newRefreshToken } : {}),
+    });
   } catch (error: any) {
     console.error('[auth] password update failed:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -326,6 +418,11 @@ router.post('/forgot-password/request', async (req, res) => {
       return res.status(400).json({ error: 'No partner associated with this account' });
     }
 
+    const partner = await db.getUserById(user.partnerId);
+    if (!partner || String(partner.partnerId || '') !== String(user.id)) {
+      return res.status(400).json({ error: 'No partner associated with this account' });
+    }
+
     const reqId = uuidv4();
     await db.createPasswordResetRequest({
       id: reqId,
@@ -352,13 +449,26 @@ router.get('/forgot-password/pending', authenticateToken, async (req: AuthReques
 router.post('/forgot-password/approve', authenticateToken, async (req: AuthRequest, res) => {
   const { requestId } = req.body || {};
   try {
+    if (
+      !allowRequest(
+        res,
+        limitCodeAttempt(getClientIp(req.headers, req.ip), req.user?.uid || '')
+      )
+    ) {
+      return;
+    }
+
+    if (typeof requestId !== 'string' || requestId.trim() === '') {
+      return res.status(400).json({ error: 'Request ID is required' });
+    }
+
     // Cryptographically secure code (8 digits, uniform distribution).
     const code = randomNumericCode(8);
     const hashedCode = await bcrypt.hash(code, 10);
     const expiresAt = new Date(Date.now() + 30 * 60000);
 
     const approved = await db.approvePasswordResetRequest({
-      requestId,
+      requestId: requestId.trim(),
       partnerId: req.user.uid,
       code: hashedCode,
       expiresAt,
@@ -371,6 +481,28 @@ router.post('/forgot-password/approve', authenticateToken, async (req: AuthReque
     res.json({ code });
   } catch (error: any) {
     console.error('[auth] forgot-password approve failed:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/forgot-password/reject', authenticateToken, async (req: AuthRequest, res) => {
+  const { requestId } = req.body || {};
+  try {
+    if (!allowRequest(res, limitGenericRequest(getClientIp(req.headers, req.ip), req.user?.uid))) {
+      return;
+    }
+
+    if (typeof requestId !== 'string' || requestId.trim() === '') {
+      return res.status(400).json({ error: 'Request ID is required' });
+    }
+
+    await db.rejectPasswordResetRequest({
+      requestId: requestId.trim(),
+      partnerId: req.user.uid,
+    });
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('[auth] forgot-password reject failed:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -398,22 +530,43 @@ router.post('/forgot-password/reset-with-code', async (req, res) => {
     const resetReq = await db.getLatestApprovedResetRequest(user.id);
     if (!resetReq) return res.status(400).json({ error: 'No approved request found' });
 
+    // Ensure the approving partner is still mutually paired with the user.
+    if (
+      !user.partnerId ||
+      (resetReq.partnerId && String(resetReq.partnerId) !== String(user.partnerId))
+    ) {
+      return res.status(400).json({ error: 'No approved request found' });
+    }
+    const partner = await db.getUserById(user.partnerId);
+    if (!partner || String(partner.partnerId || '') !== String(user.id)) {
+      return res.status(400).json({ error: 'No approved request found' });
+    }
+
     if (new Date() > new Date(resetReq.expiresAt)) {
+      await db.consumeApprovedResetRequest(resetReq.id);
       return res.status(400).json({ error: 'Code expired' });
     }
 
-    if (typeof code !== 'string' || code.length === 0) {
+    const normalizedCode = typeof code === 'string' ? code.trim() : '';
+    if (!normalizedCode) {
       return res.status(400).json({ error: 'Invalid code' });
     }
 
-    const validCode = await bcrypt.compare(code, resetReq.code);
+    const validCode = await bcrypt.compare(normalizedCode, resetReq.code);
     if (!validCode) return res.status(400).json({ error: 'Invalid code' });
+
+    // Atomically consume the approved request before changing the password
+    // to prevent concurrent replay (TOCTOU).
+    const consumed = await db.consumeApprovedResetRequest(resetReq.id);
+    if (!consumed) {
+      return res.status(400).json({ error: 'Code already used' });
+    }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await db.updateUser(user.id, { password: hashedPassword });
-    // Invalidate every token that was issued before the reset.
+    // Invalidate every token and mobile refresh session issued before the reset.
     await db.rotateUserTokenVersion(user.id, process.env);
-    await db.markResetRequestUsed(resetReq.id);
+    await revokeAllMobileSessions(user.id, process.env);
 
     res.json({ success: true });
   } catch (error: any) {
@@ -453,8 +606,9 @@ router.post('/forgot-password/reset-with-key', async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     await db.updateUser(user.id, { password: hashedPassword, recoveryKey: null });
-    // Invalidate every token that was issued before the reset.
+    // Invalidate every token and mobile refresh session issued before the reset.
     await db.rotateUserTokenVersion(user.id, process.env);
+    await revokeAllMobileSessions(user.id, process.env);
 
     res.json({ success: true });
   } catch (error: any) {
@@ -495,9 +649,12 @@ router.post('/recovery-key/generate', authenticateToken, async (req: AuthRequest
     const hashedKey = await bcrypt.hash(key, 10);
     await db.updateUser(req.user.uid, { recoveryKey: hashedKey });
 
+    const { deviceId, deviceName } = req.body || {};
     let newToken: string | undefined;
+    let newRefreshToken: string | undefined;
     if (!isFirstKey) {
       const rotated = await db.rotateUserTokenVersion(req.user.uid, process.env);
+      await revokeAllMobileSessions(req.user.uid, process.env);
       try {
         const secret = resolveJwtSecret(process.env);
         newToken = await signJwt(
@@ -508,8 +665,19 @@ router.post('/recovery-key/generate', authenticateToken, async (req: AuthRequest
       } catch (e) {
         console.error('[auth] failed to sign replacement token on recovery key reset:', e);
       }
+      newRefreshToken = await issueMobileSession({
+        userId: req.user.uid,
+        isNativeMobile: isMobileRequest(req.headers, req.body),
+        deviceId,
+        deviceName,
+        env: process.env,
+      });
     }
-    res.json({ key, token: newToken });
+    res.json({
+      key,
+      token: newToken,
+      ...(newRefreshToken ? { refreshToken: newRefreshToken } : {}),
+    });
   } catch (error: any) {
     console.error('[auth] recovery-key generate failed:', error);
     res.status(500).json({ error: 'Internal server error' });

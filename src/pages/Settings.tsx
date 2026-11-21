@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { Settings as SettingsIcon, Download, Upload, Lock, ShieldCheck, ArrowLeft, Key } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { getPasswordProblem } from "../lib/password";
+import { getNativeDeviceMetadata } from "../lib/secure-storage";
 
 export default function Settings() {
   const { appUser, token, login } = useAuth();
@@ -34,18 +35,19 @@ export default function Settings() {
       return;
     }
     try {
+      const nativeDevice = await getNativeDeviceMetadata();
       const res = await apiFetch("/api/auth/password", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${token}`
         },
-        body: JSON.stringify({ oldPassword, newPassword })
+        body: JSON.stringify({ oldPassword, newPassword, ...nativeDevice })
       });
       const data = await res.json();
       if (res.ok) {
         if (data.token && appUser) {
-          login(data.token, appUser);
+          login(data.token, appUser, data.refreshToken);
         }
         setPasswordMsg(t("password_changed") || "Password changed successfully!");
         setOldPassword("");
@@ -120,13 +122,18 @@ export default function Settings() {
     if (!confirm) return;
 
     try {
+      const nativeDevice = await getNativeDeviceMetadata();
       const res = await apiFetch("/api/auth/recovery-key/generate", {
         method: "POST",
-        headers: { "Authorization": `Bearer ${token}` }
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
+        body: JSON.stringify(nativeDevice)
       });
       const data = await res.json();
       if (data.token && appUser) {
-        login(data.token, appUser);
+        login(data.token, appUser, data.refreshToken);
       }
       if (data.key) {
         // Since GlobalPopups is in MainLayout, we can just trigger it by forcing a check or just showing the key here.

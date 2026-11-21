@@ -17,6 +17,7 @@ export function GlobalPopups() {
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showPartnerModal, setShowPartnerModal] = useState(false);
+  const [partnerActionLoading, setPartnerActionLoading] = useState(false);
 
   useEffect(() => {
     if (!token || !appUser) return;
@@ -62,8 +63,16 @@ export function GlobalPopups() {
     
   }, [token, appUser]);
 
+  const closePartnerModal = () => {
+    setShowPartnerModal(false);
+    setPendingRequest(null);
+    setGeneratedCode(null);
+    setCopiedCode(false);
+  };
+
   const handleApprovePartner = async () => {
-    if (!pendingRequest) return;
+    if (!pendingRequest || partnerActionLoading) return;
+    setPartnerActionLoading(true);
     try {
       const res = await apiFetch('/api/auth/forgot-password/approve', {
         method: 'POST',
@@ -74,11 +83,38 @@ export function GlobalPopups() {
         body: JSON.stringify({ requestId: pendingRequest.id })
       });
       const data = await res.json();
-      if (data.code) {
+      if (res.ok && data.code) {
         setGeneratedCode(data.code);
+      } else {
+        closePartnerModal();
       }
     } catch (err) {
       console.error(err);
+    } finally {
+      setPartnerActionLoading(false);
+    }
+  };
+
+  const handleRejectPartner = async () => {
+    if (!pendingRequest || partnerActionLoading) {
+      closePartnerModal();
+      return;
+    }
+    setPartnerActionLoading(true);
+    try {
+      await apiFetch('/api/auth/forgot-password/reject', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ requestId: pendingRequest.id })
+      });
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setPartnerActionLoading(false);
+      closePartnerModal();
     }
   };
 
@@ -186,14 +222,16 @@ export function GlobalPopups() {
               </div>
               <div className="mt-6 flex justify-end gap-3">
                 <button
-                  onClick={() => setShowPartnerModal(false)}
-                  className="px-5 py-2.5 rounded-xl font-medium text-sm text-brown-700 bg-sand-100 hover:bg-sand-200 transition-colors"
+                  onClick={handleRejectPartner}
+                  disabled={partnerActionLoading}
+                  className="px-5 py-2.5 rounded-xl font-medium text-sm text-brown-700 bg-sand-100 hover:bg-sand-200 disabled:opacity-50 transition-colors"
                 >
                   {t("cancel") || "Cancel"}
                 </button>
                 <button
                   onClick={handleApprovePartner}
-                  className="px-5 py-2.5 rounded-xl font-medium text-sm text-white bg-brown-800 hover:bg-brown-900 transition-colors shadow-sm"
+                  disabled={partnerActionLoading}
+                  className="px-5 py-2.5 rounded-xl font-medium text-sm text-white bg-brown-800 hover:bg-brown-900 disabled:opacity-50 transition-colors shadow-sm"
                 >
                   {t("agree")}
                 </button>
@@ -235,7 +273,7 @@ export function GlobalPopups() {
                 </button>
 
                 <button
-                  onClick={() => setShowPartnerModal(false)}
+                  onClick={closePartnerModal}
                   className="mt-6 px-8 py-3 rounded-xl font-medium text-white bg-brown-800 hover:bg-brown-900 transition-colors shadow-sm w-full"
                 >
                   {t("agree") || "OK"}

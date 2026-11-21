@@ -102,6 +102,26 @@ CREATE INDEX IF NOT EXISTS idx_pairing_requests_code_hash ON pairing_requests("c
 -- recovery key.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS "tokenVersion" VARCHAR(64) DEFAULT NULL;
 
+-- 8. User Sessions table (persistent, revocable mobile app refresh tokens)
+--
+-- Only issued to native mobile (Capacitor) clients. The raw refresh token is
+-- never stored in the database; only its SHA-256 hex digest (`tokenHash`) is
+-- persisted and bound to the client's `deviceId`.
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id VARCHAR(255) PRIMARY KEY,
+  "userId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  "tokenHash" VARCHAR(128) NOT NULL UNIQUE,
+  "deviceId" VARCHAR(128) NOT NULL,
+  "deviceName" VARCHAR(128) DEFAULT NULL,
+  "expiresAt" TIMESTAMPTZ NOT NULL,
+  "lastUsedAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+  "revokedAt" TIMESTAMPTZ DEFAULT NULL,
+  "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions("userId");
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user_device ON user_sessions("userId", "deviceId");
+CREATE INDEX IF NOT EXISTS idx_user_sessions_token_hash ON user_sessions("tokenHash");
+
 -- Trigger function to automatically update "updatedAt"
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$

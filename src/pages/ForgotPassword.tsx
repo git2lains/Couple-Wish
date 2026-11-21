@@ -47,9 +47,11 @@ export default function ForgotPassword() {
         setStep(2);
         setSuccess(t("request_sent"));
       } else {
+        setTurnstileToken(undefined);
         setError(data.error || t("error"));
       }
     } catch (err: any) {
+      setTurnstileToken(undefined);
       setError(err.message || t("error"));
     }
   };
@@ -68,7 +70,7 @@ export default function ForgotPassword() {
       const res = await apiFetch('/api/auth/forgot-password/reset-with-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code, newPassword })
+        body: JSON.stringify({ email: email.trim(), code: code.trim(), newPassword })
       });
       const data = await res.json();
       if (res.ok) {
@@ -141,7 +143,13 @@ export default function ForgotPassword() {
             
             {showTurnstileWidget && siteKey && (
               <div className="flex justify-center mt-2 overflow-x-auto">
-                <Turnstile siteKey={siteKey} onSuccess={setTurnstileToken} options={{ theme: 'light' }} />
+                <Turnstile
+                  siteKey={siteKey}
+                  onSuccess={setTurnstileToken}
+                  onExpire={() => setTurnstileToken(undefined)}
+                  onError={() => setError("The CAPTCHA could not be loaded. Please refresh the page.")}
+                  options={{ theme: 'light' }}
+                />
               </div>
             )}
 
@@ -152,11 +160,29 @@ export default function ForgotPassword() {
             >
               {t("request_partner_help")}
             </button>
+            <button
+              type="button"
+              onClick={() => { setStep(2); setError(""); setSuccess(""); }}
+              className="w-full text-xs text-sand-700 hover:text-brown-800 transition-colors pt-1"
+            >
+              {t("verify_code")} →
+            </button>
           </form>
         )}
 
         {mode === "partner" && step === 2 && (
           <form onSubmit={handleResetWithCode} className="space-y-4">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("email")}</label>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("verify_code")}</label>
               <input

@@ -6,6 +6,7 @@ import { LanguageToggle } from "../components/LanguageToggle";
 import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch, getApiBaseUrl, setApiBaseUrl } from "../lib/api";
 import { isNativeMobileApp, shouldShowTurnstileWidget } from "../lib/platform";
+import { getNativeDeviceMetadata } from "../lib/secure-storage";
 import { Server } from "lucide-react";
 
 export default function Login() {
@@ -41,6 +42,7 @@ export default function Login() {
       setApiBaseUrl(serverUrl);
     }
     try {
+      const nativeDevice = await getNativeDeviceMetadata();
       const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -50,11 +52,12 @@ export default function Login() {
           // The token is only defined when the widget actually rendered.
           // The server decides whether a missing token is acceptable.
           turnstileToken,
+          ...nativeDevice,
         })
       });
       const data = await res.json();
       if (res.ok) {
-        login(data.token, data.user);
+        login(data.token, data.user, data.refreshToken);
         navigate("/");
       } else {
         setError(data.error || t("failed_login"));

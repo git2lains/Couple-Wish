@@ -47,6 +47,12 @@ import {
   handlePairRequest,
 } from './security/pairing';
 import {
+  issueMobileSession,
+  logoutMobileSession,
+  refreshMobileSession,
+  revokeAllMobileSessions,
+} from './security/sessions';
+import {
   MAX_UPLOAD_BYTES,
   resolveUploadExtension,
   safeContentTypeFor,
@@ -740,7 +746,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     if (pathname === '/api/auth/register' && method === 'POST') {
       const body: any = await request.json();
-      const { email, password, nickname, turnstileToken } = body;
+      const { email, password, nickname, turnstileToken, deviceId, deviceName } = body;
 
       const rate = limitAuthAttempt(clientIp, typeof email === 'string' ? email : '');
       if (!rate.ok) {
@@ -795,15 +801,23 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         jwtSecret,
         getJwtTtlSeconds(env)
       );
+      const refreshToken = await issueMobileSession({
+        userId: id,
+        isNativeMobile: isMobileRequest(request.headers, body),
+        deviceId,
+        deviceName,
+        env,
+      });
       return jsonResponse({
         token,
+        ...(refreshToken ? { refreshToken } : {}),
         user: { uid: id, email: normalizedEmail, nickname: safeNickname },
       });
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
       const body: any = await request.json();
-      const { email, password, turnstileToken } = body;
+      const { email, password, turnstileToken, deviceId, deviceName } = body;
 
       const rate = limitAuthAttempt(clientIp, typeof email === 'string' ? email : '');
       if (!rate.ok) {
@@ -846,8 +860,16 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         jwtSecret,
         getJwtTtlSeconds(env)
       );
+      const refreshToken = await issueMobileSession({
+        userId: user.id,
+        isNativeMobile: isMobileRequest(request.headers, body),
+        deviceId,
+        deviceName,
+        env,
+      });
       return jsonResponse({
         token,
+        ...(refreshToken ? { refreshToken } : {}),
         user: {
           uid: user.id,
           email: user.email,
@@ -855,6 +877,60 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
           partnerId: user.partnerId,
         },
       });
+    }
+
+    if (pathname === '/api/auth/refresh' && method === 'POST') {
+      const body: any = await request.json().catch(() => ({}));
+      const { refreshToken, deviceId, deviceName } = body || {};
+
+      const rate = limitAuthAttempt(clientIp, typeof deviceId === 'string' ? deviceId : '');
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      let jwtSecret: string;
+      try {
+        jwtSecret = getJwtSecret(env);
+      } catch (error: any) {
+        console.error('[auth] JWT secret is not configured correctly:', error?.message || error);
+        return jsonResponse(
+          { error: isConfigError(error) ? error.message : 'Server misconfiguration' },
+          500
+        );
+      }
+
+      const result = await refreshMobileSession({
+        isNativeMobile: isMobileRequest(request.headers, body),
+        refreshToken,
+        deviceId,
+        deviceName,
+        jwtSecret,
+        env,
+      });
+
+      if (!result.ok) {
+        return jsonResponse(
+          { error: result.error || 'Invalid refresh session' },
+          result.status || 401
+        );
+      }
+
+      return jsonResponse({
+        token: result.token,
+        refreshToken: result.refreshToken,
+        user: result.user,
+      });
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      const rate = limitGenericRequest(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+      const body: any = await request.json().catch(() => ({}));
+      const { refreshToken, deviceId } = body || {};
+      await logoutMobileSession({ refreshToken, deviceId, env });
+      return jsonResponse({ success: true });
     }
 
     if (pathname === '/api/auth/me' && method === 'GET') {
@@ -878,7 +954,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (auth.errorStatus) return authErrorResponse(auth);
 
       const body: any = await request.json();
-      const { oldPassword, newPassword } = body;
+      const { oldPassword, newPassword, deviceId, deviceName } = body;
       if (!oldPassword || !newPassword) {
         return jsonResponse({ error: 'Missing fields' }, 400);
       }
@@ -899,8 +975,9 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (!updated) {
         return jsonResponse({ error: 'Failed to update password in database' }, 400);
       }
-      // Invalidate every token that was issued before the password change.
+      // Invalidate every token and mobile refresh session issued before the password change.
       const rotated = await db.rotateUserTokenVersion(auth.user.uid, env);
+      await revokeAllMobileSessions(auth.user.uid, env);
       let newToken: string | undefined;
       try {
         const jwtSecret = getJwtSecret(env);
@@ -912,7 +989,18 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       } catch (e) {
         console.error('[auth] failed to sign replacement token on password change:', e);
       }
-      return jsonResponse({ success: true, token: newToken });
+      const newRefreshToken = await issueMobileSession({
+        userId: auth.user.uid,
+        isNativeMobile: isMobileRequest(request.headers, body),
+        deviceId,
+        deviceName,
+        env,
+      });
+      return jsonResponse({
+        success: true,
+        token: newToken,
+        ...(newRefreshToken ? { refreshToken: newRefreshToken } : {}),
+      });
     }
 
     if (pathname === '/api/auth/forgot-password/request' && method === 'POST') {
@@ -937,6 +1025,10 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       if (!user.partnerId) {
         return jsonResponse({ error: 'No partner associated with this account' }, 400);
       }
+      const partner = await db.getUserById(user.partnerId, env);
+      if (!partner || String(partner.partnerId || '') !== String(user.id)) {
+        return jsonResponse({ error: 'No partner associated with this account' }, 400);
+      }
 
       const reqId = uuidv4();
       await db.createPasswordResetRequest(
@@ -958,8 +1050,16 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const auth = await authenticateRequest(request, env);
       if (auth.errorStatus) return authErrorResponse(auth);
 
-      const body: any = await request.json();
-      const { requestId } = body;
+      const rate = limitCodeAttempt(clientIp, auth.user.uid);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      const body: any = await request.json().catch(() => ({}));
+      const { requestId } = body || {};
+      if (typeof requestId !== 'string' || requestId.trim() === '') {
+        return jsonResponse({ error: 'Request ID is required' }, 400);
+      }
 
       const code = randomNumericCode(8);
       const hashedCode = await bcrypt.hash(code, 10);
@@ -967,7 +1067,7 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
       const approved = await db.approvePasswordResetRequest(
         {
-          requestId,
+          requestId: requestId.trim(),
           partnerId: auth.user.uid,
           code: hashedCode,
           expiresAt,
@@ -981,6 +1081,31 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       return jsonResponse({ code });
     }
 
+    if (pathname === '/api/auth/forgot-password/reject' && method === 'POST') {
+      const auth = await authenticateRequest(request, env);
+      if (auth.errorStatus) return authErrorResponse(auth);
+
+      const rate = limitGenericRequest(clientIp, auth.user.uid);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+
+      const body: any = await request.json().catch(() => ({}));
+      const { requestId } = body || {};
+      if (typeof requestId !== 'string' || requestId.trim() === '') {
+        return jsonResponse({ error: 'Request ID is required' }, 400);
+      }
+
+      await db.rejectPasswordResetRequest(
+        {
+          requestId: requestId.trim(),
+          partnerId: auth.user.uid,
+        },
+        env
+      );
+      return jsonResponse({ success: true });
+    }
+
     if (pathname === '/api/auth/forgot-password/reset-with-code' && method === 'POST') {
       const body: any = await request.json();
       const { email, code, newPassword } = body;
@@ -990,7 +1115,8 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         return rateLimitResponse('Too many attempts. Please try again later.', rate.retryAfterSeconds);
       }
 
-      if (!isValidEmail(email) || typeof code !== 'string' || code.length === 0) {
+      const normalizedCode = typeof code === 'string' ? code.trim() : '';
+      if (!isValidEmail(email) || normalizedCode.length === 0) {
         return jsonResponse({ error: 'Invalid request' }, 400);
       }
 
@@ -1006,18 +1132,37 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const resetReq = await db.getLatestApprovedResetRequest(user.id, env);
       if (!resetReq) return jsonResponse({ error: 'No approved request found' }, 400);
 
+      // Ensure the approving partner is still mutually paired with the user.
+      if (
+        !user.partnerId ||
+        (resetReq.partnerId && String(resetReq.partnerId) !== String(user.partnerId))
+      ) {
+        return jsonResponse({ error: 'No approved request found' }, 400);
+      }
+      const partner = await db.getUserById(user.partnerId, env);
+      if (!partner || String(partner.partnerId || '') !== String(user.id)) {
+        return jsonResponse({ error: 'No approved request found' }, 400);
+      }
+
       if (new Date() > new Date(resetReq.expiresAt)) {
+        await db.consumeApprovedResetRequest(resetReq.id, env);
         return jsonResponse({ error: 'Code expired' }, 400);
       }
 
-      const validCode = await bcrypt.compare(code, resetReq.code);
+      const validCode = await bcrypt.compare(normalizedCode, resetReq.code);
       if (!validCode) return jsonResponse({ error: 'Invalid code' }, 400);
+
+      // Atomically consume the approved request before changing the password.
+      const consumed = await db.consumeApprovedResetRequest(resetReq.id, env);
+      if (!consumed) {
+        return jsonResponse({ error: 'Code already used' }, 400);
+      }
 
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await db.updateUser(user.id, { password: hashedPassword }, env);
-      // Invalidate every token that was issued before the reset.
+      // Invalidate every token and mobile refresh session issued before the reset.
       await db.rotateUserTokenVersion(user.id, env);
-      await db.markResetRequestUsed(resetReq.id, env);
+      await revokeAllMobileSessions(user.id, env);
 
       return jsonResponse({ success: true });
     }
@@ -1051,8 +1196,9 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
 
       const hashedPassword = await bcrypt.hash(newPassword, 10);
       await db.updateUser(user.id, { password: hashedPassword, recoveryKey: null }, env);
-      // Invalidate every token that was issued before the reset.
+      // Invalidate every token and mobile refresh session issued before the reset.
       await db.rotateUserTokenVersion(user.id, env);
+      await revokeAllMobileSessions(user.id, env);
 
       return jsonResponse({ success: true });
     }
@@ -1087,12 +1233,17 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
       const hashedKey = await bcrypt.hash(key, 10);
       await db.updateUser(auth.user.uid, { recoveryKey: hashedKey }, env);
 
+      const body: any = await request.json().catch(() => ({}));
+      const { deviceId, deviceName } = body || {};
+
       let newToken: string | undefined;
+      let newRefreshToken: string | undefined;
       // Only rotate token version if this is NOT the initial key generation.
       // An initial key generation happens automatically on first login / registration
       // via GlobalPopups and MUST NOT invalidate the user's freshly issued JWT.
       if (!isFirstKey) {
         const rotated = await db.rotateUserTokenVersion(auth.user.uid, env);
+        await revokeAllMobileSessions(auth.user.uid, env);
         try {
           const jwtSecret = getJwtSecret(env);
           newToken = await signJwt(
@@ -1103,9 +1254,20 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
         } catch (e) {
           console.error('[auth] failed to sign replacement token on recovery key reset:', e);
         }
+        newRefreshToken = await issueMobileSession({
+          userId: auth.user.uid,
+          isNativeMobile: isMobileRequest(request.headers, body),
+          deviceId,
+          deviceName,
+          env,
+        });
       }
 
-      return jsonResponse({ key, token: newToken });
+      return jsonResponse({
+        key,
+        token: newToken,
+        ...(newRefreshToken ? { refreshToken: newRefreshToken } : {}),
+      });
     }
 
     // =========================================================================

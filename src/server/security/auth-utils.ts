@@ -37,6 +37,11 @@ export const DEFAULT_JWT_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const MIN_JWT_TTL_SECONDS = 300;
 export const MAX_JWT_TTL_SECONDS = 30 * 24 * 60 * 60;
 
+/** Default refresh token lifetime for native mobile apps: 90 days (sliding). */
+export const DEFAULT_REFRESH_TTL_SECONDS = 90 * 24 * 60 * 60;
+export const MIN_REFRESH_TTL_SECONDS = 24 * 60 * 60;
+export const MAX_REFRESH_TTL_SECONDS = 365 * 24 * 60 * 60;
+
 /** Minimum length of the JWT HMAC secret. */
 export const MIN_JWT_SECRET_LENGTH = 32;
 
@@ -134,6 +139,29 @@ export function getJwtTtlSeconds(env?: any): number {
   }
   if (seconds > MAX_JWT_TTL_SECONDS) {
     return MAX_JWT_TTL_SECONDS;
+  }
+  return seconds;
+}
+
+/**
+ * Resolves the sliding refresh-token lifetime in seconds (native mobile apps).
+ * Reads `REFRESH_TOKEN_TTL_SECONDS`, defaults to 90 days and clamps to [1d, 365d].
+ */
+export function getRefreshTokenTtlSeconds(env?: any): number {
+  const raw = readEnv(env, 'REFRESH_TOKEN_TTL_SECONDS');
+  if (!raw) {
+    return DEFAULT_REFRESH_TTL_SECONDS;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_REFRESH_TTL_SECONDS;
+  }
+  const seconds = Math.floor(parsed);
+  if (seconds < MIN_REFRESH_TTL_SECONDS) {
+    return MIN_REFRESH_TTL_SECONDS;
+  }
+  if (seconds > MAX_REFRESH_TTL_SECONDS) {
+    return MAX_REFRESH_TTL_SECONDS;
   }
   return seconds;
 }
@@ -265,4 +293,53 @@ export function generateRecoveryKey(): string {
     groups.push(group);
   }
   return groups.join('-');
+}
+
+const DEVICE_ID_PATTERN = /^[a-zA-Z0-9_-]{16,128}$/;
+
+/**
+ * Validates and normalizes a client-supplied device identifier.
+ * Returns `null` when missing or malformed.
+ */
+export function normalizeDeviceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!DEVICE_ID_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Normalizes an optional human-readable device name (e.g. "Pixel 8 (Android 14)").
+ */
+export function normalizeDeviceName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().replace(/[\r\n\t]+/g, ' ');
+  if (!trimmed) return null;
+  return trimmed.slice(0, 128);
+}
+
+/**
+ * Generates a 256-bit cryptographically random refresh token encoded as base64url.
+ */
+export function generateRefreshToken(): string {
+  const bytes = randomBytes(32);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Computes the SHA-256 hex digest of a refresh token using WebCrypto.
+ * Only this hash is persisted in the database.
+ */
+export async function hashRefreshToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(token));
+  const bytes = new Uint8Array(digest);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
 }

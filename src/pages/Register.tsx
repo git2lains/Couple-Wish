@@ -7,6 +7,7 @@ import { Turnstile } from "@marsidev/react-turnstile";
 import { apiFetch } from "../lib/api";
 import { isNativeMobileApp, shouldShowTurnstileWidget } from "../lib/platform";
 import { getPasswordProblem } from "../lib/password";
+import { getNativeDeviceMetadata } from "../lib/secure-storage";
 
 export default function Register() {
   const [email, setEmail] = useState("");
@@ -37,6 +38,7 @@ export default function Register() {
     }
 
     try {
+      const nativeDevice = await getNativeDeviceMetadata();
       const res = await apiFetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -47,11 +49,12 @@ export default function Register() {
           // Only defined when the widget actually rendered; the server
           // decides whether a missing token is acceptable.
           turnstileToken,
+          ...nativeDevice,
         })
       });
       const data = await res.json();
       if (res.ok) {
-        login(data.token, data.user);
+        login(data.token, data.user, data.refreshToken);
         navigate("/setup");
       } else {
         setError(data.error || t("failed_register"));

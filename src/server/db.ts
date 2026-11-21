@@ -29,6 +29,11 @@ const COLUMN_MAP: Record<string, string> = {
   requesterid: 'requesterId',
   codehash: 'codeHash',
   tokenversion: 'tokenVersion',
+  tokenhash: 'tokenHash',
+  deviceid: 'deviceId',
+  devicename: 'deviceName',
+  lastusedat: 'lastUsedAt',
+  revokedat: 'revokedAt',
 };
 
 export const CAMEL_COLUMNS = [
@@ -55,6 +60,11 @@ export const CAMEL_COLUMNS = [
   'requesterId',
   'codeHash',
   'tokenVersion',
+  'tokenHash',
+  'deviceId',
+  'deviceName',
+  'lastUsedAt',
+  'revokedAt',
 ];
 
 const NUMERIC_COLUMNS = new Set([
@@ -139,6 +149,16 @@ function isColumnError(error: any): boolean {
     error.code === '42703' ||
     error.code === 'PGRST204' ||
     (typeof error.message === 'string' && /column|schema cache/i.test(error.message))
+  );
+}
+
+function isMissingTableError(error: any): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    (typeof error.message === 'string' &&
+      /relation .* does not exist|could not find the table/i.test(error.message))
   );
 }
 
@@ -625,6 +645,10 @@ export const db = {
     reqData: { id: string; userId: string; partnerId: string },
     env?: any
   ): Promise<void> {
+    // Supersede any earlier pending/approved requests for this user so there
+    // is at most one active request at a time and older codes cannot conflict.
+    await this.invalidateActiveResetRequestsForUser(reqData.userId, env);
+
     const supabase = getSupabase(env);
     if (supabase) {
       const payload = {
@@ -648,24 +672,98 @@ export const db = {
     );
   },
 
+  async invalidateActiveResetRequestsForUser(
+    userId: string,
+    env?: any,
+    exceptRequestId?: string
+  ): Promise<void> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let query = supabase
+        .from('password_reset_requests')
+        .update({ status: 'used' })
+        .eq('userId', userId)
+        .in('status', ['pending', 'approved']);
+      if (exceptRequestId) {
+        query = query.neq('id', exceptRequestId);
+      }
+      let { error } = await query;
+      if (error && isColumnError(error)) {
+        let retryQuery = supabase
+          .from('password_reset_requests')
+          .update({ status: 'used' })
+          .eq('userid', userId)
+          .in('status', ['pending', 'approved']);
+        if (exceptRequestId) {
+          retryQuery = retryQuery.neq('id', exceptRequestId);
+        }
+        const retry = await retryQuery;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return;
+    }
+
+    if (exceptRequestId) {
+      await pool.query(
+        "UPDATE password_reset_requests SET status = 'used' WHERE userId = ? AND status IN ('pending', 'approved') AND id <> ?",
+        [userId, exceptRequestId],
+        env
+      );
+    } else {
+      await pool.query(
+        "UPDATE password_reset_requests SET status = 'used' WHERE userId = ? AND status IN ('pending', 'approved')",
+        [userId],
+        env
+      );
+    }
+  },
+
+  async getPasswordResetRequestById(id: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('password_reset_requests')
+        .select('*')
+        .eq('id', id)
+        .limit(1);
+      if (error) throw new Error(error.message);
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+    const [rows] = await pool.query(
+      'SELECT * FROM password_reset_requests WHERE id = ? LIMIT 1',
+      [id],
+      env
+    );
+    return rows && rows.length > 0 ? normalizeRow(rows[0]) : null;
+  },
+
   async getPendingPasswordResetRequests(
     partnerId: string,
     env?: any
   ): Promise<Array<{ id: string; userEmail: string }>> {
+    const partner = await this.getUserById(partnerId, env);
+    if (!partner || !partner.partnerId) return [];
+    const expectedRequesterId = String(partner.partnerId);
+
     const supabase = getSupabase(env);
     if (supabase) {
       let { data: reqs, error } = await supabase
         .from('password_reset_requests')
         .select('*')
         .eq('partnerId', partnerId)
-        .eq('status', 'pending');
+        .eq('userId', expectedRequesterId)
+        .eq('status', 'pending')
+        .order('createdAt', { ascending: false });
 
       if (error && isColumnError(error)) {
         const retry = await supabase
           .from('password_reset_requests')
           .select('*')
           .eq('partnerid', partnerId)
-          .eq('status', 'pending');
+          .eq('userid', expectedRequesterId)
+          .eq('status', 'pending')
+          .order('createdat', { ascending: false });
         reqs = retry.data;
         error = retry.error;
       }
@@ -674,29 +772,20 @@ export const db = {
       const normalizedReqs = normalizeRows(reqs || []);
       if (normalizedReqs.length === 0) return [];
 
-      const userIds = Array.from(new Set(normalizedReqs.map((r) => r.userId).filter(Boolean)));
-      const { data: usersData, error: uErr } = await supabase
-        .from('users')
-        .select('id, email')
-        .in('id', userIds);
-      if (uErr) throw new Error(uErr.message);
-
-      const emailByUserId = new Map<string, string>();
-      for (const u of usersData || []) {
-        emailByUserId.set(u.id, u.email);
+      const requester = await this.getUserById(expectedRequesterId, env);
+      if (!requester || String(requester.partnerId || '') !== String(partnerId)) {
+        return [];
       }
 
-      return normalizedReqs
-        .filter((r) => emailByUserId.has(r.userId))
-        .map((r) => ({
-          id: r.id,
-          userEmail: emailByUserId.get(r.userId)!,
-        }));
+      return normalizedReqs.map((r) => ({
+        id: r.id,
+        userEmail: requester.email,
+      }));
     }
 
     const [rows] = await pool.query(
-      "SELECT r.id, u.email as userEmail FROM password_reset_requests r JOIN users u ON r.userId = u.id WHERE r.partnerId = ? AND r.status = 'pending'",
-      [partnerId],
+      "SELECT r.id, u.email as userEmail FROM password_reset_requests r JOIN users u ON r.userId = u.id WHERE r.partnerId = ? AND r.userId = ? AND u.partnerId = ? AND r.status = 'pending' ORDER BY r.createdAt DESC",
+      [partnerId, expectedRequesterId, partnerId],
       env
     );
     return rows;
@@ -706,6 +795,32 @@ export const db = {
     params: { requestId: string; partnerId: string; code: string; expiresAt: Date },
     env?: any
   ): Promise<boolean> {
+    const existing = await this.getPasswordResetRequestById(params.requestId, env);
+    if (
+      !existing ||
+      existing.status !== 'pending' ||
+      String(existing.partnerId || '') !== String(params.partnerId)
+    ) {
+      return false;
+    }
+
+    // Verify both accounts are still mutually paired right now.
+    const [requester, partner] = await Promise.all([
+      this.getUserById(existing.userId, env),
+      this.getUserById(params.partnerId, env),
+    ]);
+    if (
+      !requester ||
+      !partner ||
+      String(requester.partnerId || '') !== String(partner.id) ||
+      String(partner.partnerId || '') !== String(requester.id)
+    ) {
+      return false;
+    }
+
+    // Invalidate any other pending/approved requests for this user before approving.
+    await this.invalidateActiveResetRequestsForUser(existing.userId, env, params.requestId);
+
     const supabase = getSupabase(env);
     if (supabase) {
       const updatePayload = {
@@ -744,6 +859,42 @@ export const db = {
     return (res?.affectedRows ?? 0) > 0;
   },
 
+  async rejectPasswordResetRequest(
+    params: { requestId: string; partnerId: string },
+    env?: any
+  ): Promise<boolean> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('password_reset_requests')
+        .update({ status: 'used' })
+        .eq('id', params.requestId)
+        .eq('partnerId', params.partnerId)
+        .eq('status', 'pending')
+        .select('id');
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('password_reset_requests')
+          .update({ status: 'used' })
+          .eq('id', params.requestId)
+          .eq('partnerid', params.partnerId)
+          .eq('status', 'pending')
+          .select('id');
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw new Error(error.message);
+      return Array.isArray(data) && data.length > 0;
+    }
+
+    const [res] = await pool.query(
+      "UPDATE password_reset_requests SET status = 'used' WHERE id = ? AND partnerId = ? AND status = 'pending'",
+      [params.requestId, params.partnerId],
+      env
+    );
+    return (res?.affectedRows ?? 0) > 0;
+  },
+
   async getLatestApprovedResetRequest(userId: string, env?: any): Promise<any | null> {
     const supabase = getSupabase(env);
     if (supabase) {
@@ -752,7 +903,7 @@ export const db = {
         .select('*')
         .eq('userId', userId)
         .eq('status', 'approved')
-        .order('createdAt', { ascending: false })
+        .order('expiresAt', { ascending: false })
         .limit(1);
 
       if (error && isColumnError(error)) {
@@ -761,7 +912,7 @@ export const db = {
           .select('*')
           .eq('userid', userId)
           .eq('status', 'approved')
-          .order('createdat', { ascending: false })
+          .order('expiresat', { ascending: false })
           .limit(1);
         data = retry.data;
         error = retry.error;
@@ -771,24 +922,35 @@ export const db = {
     }
 
     const [rows] = await pool.query(
-      "SELECT id, code, expiresAt FROM password_reset_requests WHERE userId = ? AND status = 'approved' ORDER BY createdAt DESC LIMIT 1",
+      "SELECT id, partnerId, code, expiresAt FROM password_reset_requests WHERE userId = ? AND status = 'approved' ORDER BY expiresAt DESC LIMIT 1",
       [userId],
       env
     );
     return rows[0] || null;
   },
 
-  async markResetRequestUsed(id: string, env?: any): Promise<void> {
+  async consumeApprovedResetRequest(id: string, env?: any): Promise<boolean> {
     const supabase = getSupabase(env);
     if (supabase) {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('password_reset_requests')
         .update({ status: 'used' })
-        .eq('id', id);
+        .eq('id', id)
+        .eq('status', 'approved')
+        .select('id');
       if (error) throw new Error(error.message);
-      return;
+      return Array.isArray(data) && data.length > 0;
     }
-    await pool.query("UPDATE password_reset_requests SET status = 'used' WHERE id = ?", [id], env);
+    const [res] = await pool.query(
+      "UPDATE password_reset_requests SET status = 'used' WHERE id = ? AND status = 'approved'",
+      [id],
+      env
+    );
+    return (res?.affectedRows ?? 0) > 0;
+  },
+
+  async markResetRequestUsed(id: string, env?: any): Promise<void> {
+    await this.consumeApprovedResetRequest(id, env);
   },
 
   async getWishesForUsers(userIds: string[], env?: any): Promise<any[]> {
@@ -1589,6 +1751,271 @@ export const db = {
     }
   },
 
+  async createUserSession(
+    session: {
+      id: string;
+      userId: string;
+      tokenHash: string;
+      deviceId: string;
+      deviceName?: string | null;
+      expiresAt: Date;
+    },
+    env?: any
+  ): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    const expiresIso = session.expiresAt.toISOString();
+    const supabase = getSupabase(env);
+    if (supabase) {
+      const payload = {
+        id: session.id,
+        userId: session.userId,
+        tokenHash: session.tokenHash,
+        deviceId: session.deviceId,
+        deviceName: session.deviceName || null,
+        expiresAt: expiresIso,
+        lastUsedAt: nowIso,
+      };
+      let { error } = await supabase.from('user_sessions').insert(payload);
+      if (error && isColumnError(error)) {
+        const retry = await supabase.from('user_sessions').insert(toLowerKeys(payload));
+        error = retry.error;
+      }
+      if (error) {
+        if (isMissingTableError(error)) return false;
+        throw new Error(error.message);
+      }
+      return true;
+    }
+
+    try {
+      await pool.query(
+        `INSERT INTO user_sessions (id, userId, tokenHash, deviceId, deviceName, expiresAt, lastUsedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          session.id,
+          session.userId,
+          session.tokenHash,
+          session.deviceId,
+          session.deviceName || null,
+          session.expiresAt,
+          new Date(),
+        ],
+        env
+      );
+      return true;
+    } catch (error: any) {
+      if (isMissingTableError(error)) return false;
+      throw error;
+    }
+  },
+
+  async getUserSessionByTokenHash(tokenHash: string, env?: any): Promise<any | null> {
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('user_sessions')
+        .select('*')
+        .eq('tokenHash', tokenHash)
+        .limit(1);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('user_sessions')
+          .select('*')
+          .eq('tokenhash', tokenHash)
+          .limit(1);
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) {
+        if (isMissingTableError(error)) return null;
+        throw new Error(error.message);
+      }
+      return data && data.length > 0 ? normalizeRow(data[0]) : null;
+    }
+
+    try {
+      const [rows] = await pool.query(
+        'SELECT * FROM user_sessions WHERE tokenHash = ? LIMIT 1',
+        [tokenHash],
+        env
+      );
+      return rows && rows.length > 0 ? normalizeRow(rows[0]) : null;
+    } catch (error: any) {
+      if (isMissingTableError(error)) return null;
+      throw error;
+    }
+  },
+
+  async rotateUserSession(
+    params: {
+      id: string;
+      expectedTokenHash: string;
+      newTokenHash: string;
+      expiresAt: Date;
+      deviceName?: string | null;
+    },
+    env?: any
+  ): Promise<boolean> {
+    const now = new Date();
+    const updateFields: Record<string, any> = {
+      tokenHash: params.newTokenHash,
+      expiresAt: params.expiresAt.toISOString(),
+      lastUsedAt: now.toISOString(),
+    };
+    if (params.deviceName) {
+      updateFields.deviceName = params.deviceName;
+    }
+
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { data, error } = await supabase
+        .from('user_sessions')
+        .update(updateFields)
+        .eq('id', params.id)
+        .eq('tokenHash', params.expectedTokenHash)
+        .is('revokedAt', null)
+        .select('id');
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('user_sessions')
+          .update(toLowerKeys(updateFields))
+          .eq('id', params.id)
+          .eq('tokenhash', params.expectedTokenHash)
+          .is('revokedat', null)
+          .select('id');
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) {
+        if (isMissingTableError(error)) return false;
+        throw new Error(error.message);
+      }
+      return Array.isArray(data) && data.length > 0;
+    }
+
+    try {
+      const setSql = params.deviceName
+        ? 'tokenHash = ?, expiresAt = ?, lastUsedAt = ?, deviceName = ?'
+        : 'tokenHash = ?, expiresAt = ?, lastUsedAt = ?';
+      const values = params.deviceName
+        ? [params.newTokenHash, params.expiresAt, now, params.deviceName, params.id, params.expectedTokenHash]
+        : [params.newTokenHash, params.expiresAt, now, params.id, params.expectedTokenHash];
+      const [res] = await pool.query(
+        `UPDATE user_sessions SET ${setSql} WHERE id = ? AND tokenHash = ? AND revokedAt IS NULL`,
+        values,
+        env
+      );
+      return (res?.affectedRows ?? 0) > 0;
+    } catch (error: any) {
+      if (isMissingTableError(error)) return false;
+      throw error;
+    }
+  },
+
+  async revokeUserSessionById(id: string, env?: any): Promise<void> {
+    const revokedAt = new Date();
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { error } = await supabase
+        .from('user_sessions')
+        .update({ revokedAt: revokedAt.toISOString() })
+        .eq('id', id)
+        .is('revokedAt', null);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('user_sessions')
+          .update({ revokedat: revokedAt.toISOString() })
+          .eq('id', id)
+          .is('revokedat', null);
+        error = retry.error;
+      }
+      if (error && !isMissingTableError(error)) {
+        throw new Error(error.message);
+      }
+      return;
+    }
+
+    try {
+      await pool.query(
+        'UPDATE user_sessions SET revokedAt = ? WHERE id = ? AND revokedAt IS NULL',
+        [revokedAt, id],
+        env
+      );
+    } catch (error: any) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  },
+
+  async revokeUserSessionsByDevice(userId: string, deviceId: string, env?: any): Promise<void> {
+    const revokedAt = new Date();
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { error } = await supabase
+        .from('user_sessions')
+        .update({ revokedAt: revokedAt.toISOString() })
+        .eq('userId', userId)
+        .eq('deviceId', deviceId)
+        .is('revokedAt', null);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('user_sessions')
+          .update({ revokedat: revokedAt.toISOString() })
+          .eq('userid', userId)
+          .eq('deviceid', deviceId)
+          .is('revokedat', null);
+        error = retry.error;
+      }
+      if (error && !isMissingTableError(error)) {
+        throw new Error(error.message);
+      }
+      return;
+    }
+
+    try {
+      await pool.query(
+        'UPDATE user_sessions SET revokedAt = ? WHERE userId = ? AND deviceId = ? AND revokedAt IS NULL',
+        [revokedAt, userId, deviceId],
+        env
+      );
+    } catch (error: any) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  },
+
+  async revokeAllUserSessions(userId: string, env?: any): Promise<void> {
+    const revokedAt = new Date();
+    const supabase = getSupabase(env);
+    if (supabase) {
+      let { error } = await supabase
+        .from('user_sessions')
+        .update({ revokedAt: revokedAt.toISOString() })
+        .eq('userId', userId)
+        .is('revokedAt', null);
+      if (error && isColumnError(error)) {
+        const retry = await supabase
+          .from('user_sessions')
+          .update({ revokedat: revokedAt.toISOString() })
+          .eq('userid', userId)
+          .is('revokedat', null);
+        error = retry.error;
+      }
+      if (error && !isMissingTableError(error)) {
+        throw new Error(error.message);
+      }
+      return;
+    }
+
+    try {
+      await pool.query(
+        'UPDATE user_sessions SET revokedAt = ? WHERE userId = ? AND revokedAt IS NULL',
+        [revokedAt, userId],
+        env
+      );
+    } catch (error: any) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  },
+
   async getPairingRequestById(id: string, env?: any): Promise<any | null> {
     const supabase = getSupabase(env);
     if (supabase) {
@@ -1971,6 +2398,22 @@ export async function initDb(env?: any): Promise<void> {
       -- Token version: a random nonce that is copied into every issued JWT.
       -- Rotating it invalidates all previously issued tokens.
       ALTER TABLE users ADD COLUMN IF NOT EXISTS "tokenVersion" VARCHAR(64) DEFAULT NULL;
+
+      -- User sessions: revocable, device-bound refresh tokens for native mobile apps.
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        id VARCHAR(255) PRIMARY KEY,
+        "userId" VARCHAR(255) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        "tokenHash" VARCHAR(128) NOT NULL UNIQUE,
+        "deviceId" VARCHAR(128) NOT NULL,
+        "deviceName" VARCHAR(128) DEFAULT NULL,
+        "expiresAt" TIMESTAMPTZ NOT NULL,
+        "lastUsedAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+        "revokedAt" TIMESTAMPTZ DEFAULT NULL,
+        "createdAt" TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions("userId");
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_user_device ON user_sessions("userId", "deviceId");
+      CREATE INDEX IF NOT EXISTS idx_user_sessions_token_hash ON user_sessions("tokenHash");
     `);
     console.log('PostgreSQL tables initialized successfully.');
   } finally {
