@@ -4,7 +4,7 @@
 
 一款完全由单身狗基于对爱情的美好幻想做出的工具。目标是让情侣关系更加自然平等地发展。希望大家都能拥有一段甜甜的、健康的亲密关系。
 
-![demo-cn](https://r2hook.dithxx.top/webdav/couple-wish/demo-cn.webp?t=1123s-tfqpm0)
+![demo-cn](https://drive.msbank.icu/webdav/couple-wish/demo-cn.webp?t=1123s-tfqpm0)
 
 ## 主要功能
 
