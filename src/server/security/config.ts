@@ -125,6 +125,23 @@ export function getEnvFlag(env: any, key: string, defaultValue = false): boolean
 }
 
 /**
+ * Checks whether new user registration is enabled (`ALLOW_REGISTRATION`).
+ *
+ * Defaults to `true` when unset or blank so existing deployments continue
+ * working without extra configuration. When explicitly configured, only
+ * truthy values (`true` / `1` / `yes` / `on` / `y`, case-insensitive) enable
+ * registration — `false`, `False`, `0`, and any unparsable value (such as
+ * typos like `Flase`) fail closed to `false`.
+ */
+export function isRegistrationAllowed(env?: any): boolean {
+  const raw = readEnv(env, 'ALLOW_REGISTRATION');
+  if (raw === undefined) {
+    return true;
+  }
+  return TRUTHY_VALUES.indexOf(raw.toLowerCase()) !== -1;
+}
+
+/**
  * Reads a numeric value. Missing or unparsable values fall back to
  * `defaultValue` (never to `0`, so a typo cannot silently disable a limit).
  * When `min`/`max` are provided the result is clamped into that range.

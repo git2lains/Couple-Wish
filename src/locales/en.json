@@ -194,5 +194,7 @@
   "your_user_id": "Your user ID",
   "pairing_failed": "Failed to pair with your partner.",
   "password_too_short": "Password must be at least 8 characters.",
-  "password_too_long": "Password must be at most 72 bytes."
+  "password_too_long": "Password must be at most 72 bytes.",
+  "registration_disabled": "New user registration is currently disabled.",
+  "back_to_login": "Back to Login"
 }

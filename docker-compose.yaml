@@ -44,6 +44,8 @@ services:
       # Only enable when the app really runs behind a reverse proxy that
       # overwrites X-Forwarded-For / CF-Connecting-IP.
       - TRUST_PROXY=${TRUST_PROXY:-false}
+      # Set to "false" after registering both partners to disable sign-ups.
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       # Cloudflare Turnstile (Web only)
       - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
       - TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}

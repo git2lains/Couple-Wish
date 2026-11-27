@@ -194,5 +194,7 @@
   "your_user_id": "你的用户 ID",
   "pairing_failed": "与伴侣配对失败。",
   "password_too_short": "密码长度至少为 8 个字符。",
-  "password_too_long": "密码长度不能超过 72 字节。"
+  "password_too_long": "密码长度不能超过 72 字节。",
+  "registration_disabled": "当前系统已关闭新用户注册。",
+  "back_to_login": "返回登录"
 }

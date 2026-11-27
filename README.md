@@ -88,6 +88,7 @@ Configure the following variables in your Cloudflare Pages project under **Setti
 | `RATE_LIMIT_WINDOW_MS` | Optional | Global rate limit window in milliseconds (per-endpoint defaults exist) |
 | `RATE_LIMIT_MAX` | Optional | Global rate limit request budget per window (per-endpoint defaults exist) |
 | `BACKUP_KDF_ITERATIONS` | Optional | PBKDF2 iteration count used for backup encryption (default `600000`, minimum `210000`) |
+| `ALLOW_REGISTRATION` | Optional | `true` (default) allows new account sign-ups; set to `false` (e.g. after registering both partners) to disable the registration system and protect R2 storage/bandwidth costs on public deployments |
 | `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | Optional | `true` (default) exempts requests coming from the native app origins from the Turnstile CAPTCHA; `false` requires the CAPTCHA everywhere |
 | `ALLOW_LEGACY_BACKUP_IMPORT` | Optional | `false` (default) rejects backup archives without an authenticated manifest; `true` re-enables the legacy import path |
 | `TRUST_PROXY` | Optional | `false` (default). Set to `true` ONLY when the app runs behind a reverse proxy that overwrites `X-Forwarded-For` / `CF-Connecting-IP` |
@@ -171,6 +172,7 @@ cd android && ./gradlew assembleDebug
 | `JWT_TTL_SECONDS` | `604800` | Lifetime of the issued tokens (7 days). |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | per endpoint | Global overrides for the rate limiter. Per-endpoint defaults already exist (login/register 10 per 15 min, reset codes 5 per 15 min, pairing 20 per 15 min, uploads 30 per min, generic API traffic 120 per min). |
 | `BACKUP_KDF_ITERATIONS` | `600000` | PBKDF2-HMAC-SHA256 iteration count for the backup key (minimum `210000`). |
+| `ALLOW_REGISTRATION` | `true` | When `false`, disables new account sign-ups (`POST /api/auth/register` returns HTTP 403 and the UI hides the registration form) to prevent unauthorized usage and protect R2 costs on public deployments. |
 | `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | `true` | When `true`, requests coming from the native app origins skip the Turnstile CAPTCHA. Set to `false` to require the CAPTCHA everywhere. |
 | `ALLOW_LEGACY_BACKUP_IMPORT` | `false` | When `true`, legacy backup archives (no manifest, or a manifest without a MAC) may be imported. Leave `false` so only authenticated archives are accepted. |
 | `TRUST_PROXY` | `false` | Enable only when the app runs behind a reverse proxy that overwrites the forwarded-for headers - otherwise a client could spoof its IP to escape the rate limiter. |

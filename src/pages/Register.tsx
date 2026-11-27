@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,7 @@ export default function Register() {
   const [nickname, setNickname] = useState("");
   const [error, setError] = useState("");
   const [turnstileToken, setTurnstileToken] = useState<string | undefined>();
+  const [allowRegistration, setAllowRegistration] = useState(true);
   const navigate = useNavigate();
   const { appUser, login } = useAuth();
   const { t } = useTranslation();
@@ -22,6 +23,26 @@ export default function Register() {
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   const showTurnstileWidget = shouldShowTurnstileWidget();
   const isNative = isNativeMobileApp();
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/auth/registration-status');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && typeof data?.allowRegistration === 'boolean') {
+          setAllowRegistration(data.allowRegistration);
+        }
+      } catch {
+        // Fallback to server-side enforcement if status check fails
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -56,6 +77,9 @@ export default function Register() {
       if (res.ok) {
         login(data.token, data.user, data.refreshToken);
         navigate("/setup");
+      } else if (res.status === 403 && data?.code === 'REGISTRATION_DISABLED') {
+        setAllowRegistration(false);
+        setError(t("registration_disabled"));
       } else {
         setError(data.error || t("failed_register"));
       }
@@ -78,77 +102,93 @@ export default function Register() {
 
         {error && <div className="bg-red-50 text-red-600 text-[11px] p-3 rounded-xl mb-4 uppercase tracking-wider font-bold">{error}</div>}
 
-        <form onSubmit={handleRegister} className="space-y-4">
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("email")}</label>
-            <input
-              type="email"
-              required
-              autoComplete="email"
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("nickname")}</label>
-            <input
-              type="text"
-              required
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("password")}</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              maxLength={72}
-              autoComplete="new-password"
-              className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-
-          {showTurnstileWidget && siteKey && (
-            <div className="flex justify-center mt-2 overflow-x-auto">
-              <Turnstile
-                siteKey={siteKey}
-                onSuccess={setTurnstileToken}
-                onExpire={() => setTurnstileToken(undefined)}
-                onError={() =>
-                  setError("The CAPTCHA could not be loaded. Please refresh the page.")
-                }
-                options={{ theme: 'light' }}
-              />
+        {!allowRegistration ? (
+          <div className="space-y-4 text-center">
+            <div className="bg-sand-50 text-brown-800 text-sm p-4 rounded-xl border border-sand-200">
+              {t("registration_disabled")}
             </div>
-          )}
+            <Link
+              to="/login"
+              className="block w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] text-white font-medium py-3.5 rounded-xl transition-all"
+            >
+              {t("back_to_login")}
+            </Link>
+          </div>
+        ) : (
+          <>
+            <form onSubmit={handleRegister} className="space-y-4">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("email")}</label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("nickname")}</label>
+                <input
+                  type="text"
+                  required
+                  className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-widest text-sand-700 mb-1">{t("password")}</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  maxLength={72}
+                  autoComplete="new-password"
+                  className="w-full px-4 py-3 bg-sand-50 border border-sand-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brown-800 transition-shadow text-base"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+              </div>
 
-          {!siteKey && !isNative && (
-            <div className="bg-amber-50 text-amber-700 text-[11px] p-3 rounded-xl border border-amber-200 uppercase tracking-wider font-bold">
-              The CAPTCHA is not configured for this build (VITE_TURNSTILE_SITE_KEY is missing). The server will reject the registration until it is set.
-            </div>
-          )}
+              {showTurnstileWidget && siteKey && (
+                <div className="flex justify-center mt-2 overflow-x-auto">
+                  <Turnstile
+                    siteKey={siteKey}
+                    onSuccess={setTurnstileToken}
+                    onExpire={() => setTurnstileToken(undefined)}
+                    onError={() =>
+                      setError("The CAPTCHA could not be loaded. Please refresh the page.")
+                    }
+                    options={{ theme: 'light' }}
+                  />
+                </div>
+              )}
 
-          <button
-            type="submit"
-            disabled={showTurnstileWidget && !turnstileToken}
-            className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
-          >
-            {t("sign_up")}
-          </button>
-        </form>
+              {!siteKey && !isNative && (
+                <div className="bg-amber-50 text-amber-700 text-[11px] p-3 rounded-xl border border-amber-200 uppercase tracking-wider font-bold">
+                  The CAPTCHA is not configured for this build (VITE_TURNSTILE_SITE_KEY is missing). The server will reject the registration until it is set.
+                </div>
+              )}
 
-        <p className="text-center text-sm text-sand-700 mt-6">
-          {t("already_have_account")}{" "}
-          <Link to="/login" className="text-tan-500 font-bold hover:underline">
-            {t("login")}
-          </Link>
-        </p>
+              <button
+                type="submit"
+                disabled={showTurnstileWidget && !turnstileToken}
+                className="w-full bg-brown-800 hover:bg-brown-900 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-3.5 rounded-xl transition-all mt-2"
+              >
+                {t("sign_up")}
+              </button>
+            </form>
+
+            <p className="text-center text-sm text-sand-700 mt-6">
+              {t("already_have_account")}{" "}
+              <Link to="/login" className="text-tan-500 font-bold hover:underline">
+                {t("login")}
+              </Link>
+            </p>
+          </>
+        )}
       </div>
     </div>
   );

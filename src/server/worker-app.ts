@@ -30,6 +30,7 @@ import {
 import {
   getEnvFlag,
   isConfigError,
+  isRegistrationAllowed,
   MissingConfigError,
   readEnv as readConfigEnv,
 } from './security/config';
@@ -690,6 +691,12 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
           ok: true,
           detail: getEnv(env, 'ALLOWED_ORIGINS') || '(same-origin only)',
         },
+        ALLOW_REGISTRATION: {
+          ok: true,
+          detail: isRegistrationAllowed(env)
+            ? 'enabled'
+            : 'disabled (new account registration is blocked)',
+        },
         R2_BUCKET_NAME: { ok: Boolean(getEnv(env, 'R2_BUCKET_NAME')) },
         R2_BUCKET_PATH: { ok: true, detail: getEnv(env, 'R2_BUCKET_PATH') || '(bucket root)' },
         R2_PUBLIC_URL: { ok: true, detail: getEnv(env, 'R2_PUBLIC_URL') || '(served via /uploads/*)' },
@@ -744,7 +751,22 @@ export async function handleApiRequest(request: Request, env: any = {}): Promise
     // =========================================================================
     // AUTH ROUTES (/api/auth/*)
     // =========================================================================
+    if (pathname === '/api/auth/registration-status' && method === 'GET') {
+      const rate = limitGenericRequest(clientIp);
+      if (!rate.ok) {
+        return rateLimitResponse('Too many requests. Please try again later.', rate.retryAfterSeconds);
+      }
+      return jsonResponse({ allowRegistration: isRegistrationAllowed(env) });
+    }
+
     if (pathname === '/api/auth/register' && method === 'POST') {
+      if (!isRegistrationAllowed(env)) {
+        return jsonResponse(
+          { error: 'Registration is currently disabled', code: 'REGISTRATION_DISABLED' },
+          403
+        );
+      }
+
       const body: any = await request.json();
       const { email, password, nickname, turnstileToken, deviceId, deviceName } = body;
 

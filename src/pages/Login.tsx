@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ export default function Login() {
   const [error, setError] = useState("");
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
+  const [allowRegistration, setAllowRegistration] = useState(true);
   const navigate = useNavigate();
   const { appUser, login } = useAuth();
   const { t } = useTranslation();
@@ -23,6 +24,31 @@ export default function Login() {
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
   const showTurnstileWidget = shouldShowTurnstileWidget();
   const isNative = isNativeMobileApp();
+
+  useEffect(() => {
+    let active = true;
+    const trimmed = serverUrl.trim();
+    if (isNative && trimmed && !/^https:\/\//i.test(trimmed)) {
+      return;
+    }
+
+    (async () => {
+      try {
+        const res = await apiFetch('/api/auth/registration-status');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && typeof data?.allowRegistration === 'boolean') {
+          setAllowRegistration(data.allowRegistration);
+        }
+      } catch {
+        // Keep registration link visible if status check cannot be reached
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isNative, showServerConfig, serverUrl]);
 
   if (appUser) {
     return <Navigate to="/" replace />;
@@ -164,12 +190,18 @@ export default function Login() {
           </button>
         </form>
 
-        <p className="text-center text-sm text-sand-700 mt-6">
-          {t("no_account")}{" "}
-          <Link to="/register" className="text-tan-500 font-bold hover:underline">
-            {t("register")}
-          </Link>
-        </p>
+        {allowRegistration ? (
+          <p className="text-center text-sm text-sand-700 mt-6">
+            {t("no_account")}{" "}
+            <Link to="/register" className="text-tan-500 font-bold hover:underline">
+              {t("register")}
+            </Link>
+          </p>
+        ) : (
+          <p className="text-center text-xs text-sand-500 mt-6">
+            {t("registration_disabled")}
+          </p>
+        )}
         <p className="text-center text-sm text-sand-700 mt-2">
           <Link to="/forgot-password" className="text-sand-500 hover:text-brown-800 transition-colors">
             {t("forgot_password")}

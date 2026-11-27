@@ -153,6 +153,7 @@ export async function refreshNativeSession(): Promise<RefreshSessionResult> {
 const NON_REFRESHABLE_AUTH_PATHS = new Set([
   "/api/auth/login",
   "/api/auth/register",
+  "/api/auth/registration-status",
   "/api/auth/refresh",
   "/api/auth/logout",
 ]);

@@ -21,7 +21,7 @@ import {
   validatePassword,
 } from '../security/auth-utils';
 import { getClientIp, limitAuthAttempt, limitCodeAttempt, limitGenericRequest } from '../security/rate-limit';
-import { isConfigError } from '../security/config';
+import { isConfigError, isRegistrationAllowed } from '../security/config';
 
 const router = express.Router();
 
@@ -114,9 +114,23 @@ async function findUserByEmail(email: unknown): Promise<any | null> {
   return null;
 }
 
+router.get('/registration-status', (req, res) => {
+  if (!allowRequest(res, limitGenericRequest(getClientIp(req.headers, req.ip)))) {
+    return;
+  }
+  res.json({ allowRegistration: isRegistrationAllowed(process.env) });
+});
+
 router.post('/register', async (req, res) => {
   const { email, password, nickname, turnstileToken, deviceId, deviceName } = req.body || {};
   try {
+    if (!isRegistrationAllowed(process.env)) {
+      return res.status(403).json({
+        error: 'Registration is currently disabled',
+        code: 'REGISTRATION_DISABLED',
+      });
+    }
+
     if (
       !allowRequest(
         res,

@@ -100,6 +100,7 @@
 | `RATE_LIMIT_WINDOW_MS` | 可选 | 全局限流窗口（毫秒），各接口已有独立的默认值 |
 | `RATE_LIMIT_MAX` | 可选 | 全局限流每个窗口的最大请求数，各接口已有独立的默认值 |
 | `BACKUP_KDF_ITERATIONS` | 可选 | 备份加密的 PBKDF2 迭代次数，默认 `600000`，最低 `210000` |
+| `ALLOW_REGISTRATION` | 可选 | 默认为 `true`（允许注册）；设为 `false`（例如情侣双方完成注册后关闭）将禁止新用户注册，防止项目对外公开时被恶意注册产生额外的 R2 存储与流量开销 |
 | `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | 可选 | 为 `true`（默认）时，原生 App 来源的请求可豁免 Turnstile 人机验证；设为 `false` 则所有请求都必须通过验证码 |
 | `ALLOW_LEGACY_BACKUP_IMPORT` | 可选 | 默认为 `false`：拒绝没有认证 manifest 的历史备份包；设为 `true` 可重新启用旧版导入路径 |
 | `TRUST_PROXY` | 可选 | 默认为 `false`。仅当应用确实部署在会重写 `X-Forwarded-For` / `CF-Connecting-IP` 的反向代理之后时才设为 `true` |
@@ -181,6 +182,7 @@ cd android && ./gradlew assembleDebug
 | `JWT_TTL_SECONDS` | `604800` | 签发令牌的有效期（7 天）。 |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | 各接口默认值 | 限流器的全局覆盖项。各接口已有独立默认额度（登录/注册 15 分钟 10 次、重置码 15 分钟 5 次、配对 15 分钟 20 次、上传 1 分钟 30 次、普通接口流量 1 分钟 120 次）。 |
 | `BACKUP_KDF_ITERATIONS` | `600000` | 备份密钥的 PBKDF2-HMAC-SHA256 迭代次数，最低 `210000`。 |
+| `ALLOW_REGISTRATION` | `true` | 设为 `false` 时关闭注册系统（后端直接拦截 `POST /api/auth/register` 并返回 HTTP 403，前端同步隐藏注册入口），用于在双方注册完成后保护公开部署下的 R2 存储与带宽开销。 |
 | `ALLOW_NATIVE_CAPTCHA_EXEMPTION` | `true` | 为 `true` 时，原生 App 来源的请求跳过 Turnstile 人机验证；设为 `false` 则所有请求都必须通过验证码。 |
 | `ALLOW_LEGACY_BACKUP_IMPORT` | `false` | 为 `true` 时，允许导入没有认证 manifest 的历史备份包。保持 `false` 可确保只接受通过认证的备份包。 |
 | `TRUST_PROXY` | `false` | 仅在应用位于会重写转发来源头的反向代理之后时才开启，否则客户端可伪造 IP 绕过限流。 |
