@@ -234,3 +234,7 @@ npm run dev:cf     # 通过 wrangler 在本地启动 Pages（默认 http://local
 ### 致谢
 
 本项目的部分代码由 `Gemini 3.1 Pro Preview` 协助构建。
+
+## 作者主页
+
+- 个人网站：[https://git2lains.github.io/personal-site](https://git2lains.github.io/personal-site)

@@ -224,3 +224,7 @@ This project is open-sourced under the Apache License 2.0.
 ### Acknowledgements
 
 Part of the code in this project was assisted by `Gemini 3.1 Pro Preview`.
+
+## Author
+
+- Personal Site: [https://git2lains.github.io/personal-site](https://git2lains.github.io/personal-site)
