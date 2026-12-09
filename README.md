@@ -23,3 +23,7 @@ Unlike the main version, this version uses an SQLite database, **requiring no da
 - **Concurrency Limitations**: Due to the use of an SQLite database, concurrency processing capabilities are limited. This version is only suitable for two to four local users. For multi-user online access, it is strongly recommended to deploy a high-performance MySQL-based server version under the `main` branch. 
 - **Availability Guarantee:** Due to limited device support on my end, versions marked `untested` **have not been tested**; I have merely used tools to package the program.
 - **Security Warning:** This packaged version includes a default token key and password. For security reasons, **do not expose this program directly to the public internet** until you have referred to the documentation [Modify .env configuration](https://github.com/lainso/Couple-Wish#local-development-without-docker).
+
+### 🌐 Author's Website
+
+- Personal Site: [https://git2lains.github.io/personal-site](https://git2lains.github.io/personal-site)
