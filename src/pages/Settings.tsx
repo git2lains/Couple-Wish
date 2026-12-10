@@ -279,6 +279,18 @@ export default function Settings() {
           </div>
         </div>
       </div>
+
+      <footer className="pt-2 text-center text-xs text-sand-700">
+        <span>Made by </span>
+        <a
+          href="https://git2lains.github.io/personal-site"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-brown-800 hover:text-tan-600 underline decoration-sand-300 underline-offset-4 transition-colors"
+        >
+          lains
+        </a>
+      </footer>
     </div>
   );
 }
